@@ -177,6 +177,24 @@ func DefaultConfig() Config {
 			"configs": map[string]any{
 				"params": map[string]any{
 					"server.insecure": true,
+					// Compute every Application's diff with a server-side
+					// dry-run apply instead of client-side. The legacy diff
+					// compares our rendered manifest against the live object,
+					// so a field the API server fills in from a CRD default
+					// (an HTTPRoute's parentRefs group and kind, for one)
+					// reads as drift and the app never leaves OutOfSync. It
+					// also reports fields another writer owns, such as the
+					// listeners nebari-operator adds to the Gateway. A dry-run
+					// apply as Argo CD's own field manager accounts for both,
+					// so templates no longer pin upstream defaults to stay
+					// Synced (#513). ServerSideApply=true on each app only
+					// changes how resources are applied, not how they are
+					// diffed.
+					//
+					// Requires Argo CD outside the GHSA-3v3m-wc6v-x4x3 range
+					// (3.2.0-3.3.8), which is a secret-extraction bug in this
+					// exact code path.
+					"controller.diff.server.side": true,
 				},
 				"cm": map[string]any{
 					"resource.customizations.health.postgresql.cnpg.io_Cluster": cnpgClusterHealthLua,

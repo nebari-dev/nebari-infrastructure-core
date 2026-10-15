@@ -17,4 +17,3 @@ spec:
             parentRefs:
               - name: nebari-gateway
                 namespace: envoy-gateway-system
-                kind: Gateway

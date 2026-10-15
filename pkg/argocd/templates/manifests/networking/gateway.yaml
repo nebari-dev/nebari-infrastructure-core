@@ -32,7 +32,6 @@ spec:
         mode: Terminate
         certificateRefs:
           - name: {{ .GatewayTLSSecretName }}
-            kind: Secret
 {{- if .GatewayTLSCrossNamespace }}
             namespace: {{ .GatewayTLSSecretNamespace }}
 {{- end }}
