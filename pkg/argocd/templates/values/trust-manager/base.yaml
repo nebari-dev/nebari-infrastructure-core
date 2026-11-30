@@ -13,8 +13,8 @@ defaultPackage:
   enabled: true
 defaultPackageImage:
   repository: quay.io/jetstack/trust-pkg-debian-bookworm
-  tag: "20230311-deb12u1.6"
-  digest: "sha256:06fe54a72d1ddb268d64a022d0d9f031aa93204136a8e9a131913fc968a3889d"
+  tag: "20250419-deb12u2.1"
+  digest: "sha256:4965dedbe4f54e19af0eae7fafe2c7be54a0bde257e5130c93401a6d5f9489f6"
 
 app:
   trust:
