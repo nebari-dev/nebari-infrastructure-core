@@ -172,15 +172,10 @@ func (c *Config) ClusterAutoscalerImageTag() string {
 type NetworkPolicyConfig struct {
 	// Enforce NetworkPolicy (the addon's enableNetworkPolicy). Default: true.
 	Enabled *bool `yaml:"enabled,omitempty"`
-	// Enforcement mode. Only standard is supported: a pod no NetworkPolicy
-	// selects is open. Default: standard.
-	Mode string `yaml:"mode,omitempty"`
 	// Log allow and deny decisions on each node (nodeAgent.enablePolicyEventLogs),
 	// for debugging denied traffic. Default: false.
 	EventLogs bool `yaml:"event_logs,omitempty"`
 }
-
-const networkPolicyModeStandard = "standard"
 
 // NetworkPolicyEnabled returns whether the VPC CNI enforces NetworkPolicy.
 // Defaults to true.
@@ -197,18 +192,15 @@ func (c *Config) NetworkPolicyEventLogs() bool {
 	return c.NetworkPolicy != nil && c.NetworkPolicy.EventLogs
 }
 
-// validateNetworkPolicy checks the network_policy block. Strict mode is
-// rejected until NIC ships a NetworkPolicy for each of its own namespaces
-// (nebari-dev/nebari-infrastructure-core#800); without them, strict cuts off
-// every NIC component, DNS included.
-func validateNetworkPolicy(c *Config) error {
-	if c.NetworkPolicy == nil || c.NetworkPolicy.Mode == "" || c.NetworkPolicy.Mode == networkPolicyModeStandard {
+// NetworkPolicyWarnings returns warnings to show at deploy time. While
+// network_policy.enabled is unset, it warns that enforcement is on by default,
+// because upgrading an existing cluster starts enforcing every NetworkPolicy
+// already on it. Setting enabled to true or false silences it.
+func (c *Config) NetworkPolicyWarnings() []string {
+	if c.NetworkPolicy != nil && c.NetworkPolicy.Enabled != nil {
 		return nil
 	}
-	if c.NetworkPolicy.Mode == "strict" {
-		return fmt.Errorf("network_policy.mode: strict is not supported yet (see https://github.com/nebari-dev/nebari-infrastructure-core/issues/800); use %q", networkPolicyModeStandard)
-	}
-	return fmt.Errorf("network_policy.mode: invalid mode %q (must be %q)", c.NetworkPolicy.Mode, networkPolicyModeStandard)
+	return []string{"NetworkPolicy enforcement is on by default; on an existing cluster this deploy starts enforcing every NetworkPolicy already on it. See docs/operations/aws-network-policy.md, then set cluster.aws.network_policy.enabled to true or false to silence this warning"}
 }
 
 type NodeGroup struct {

@@ -252,8 +252,8 @@ cluster:
     # existing cluster starts enforcing every NetworkPolicy already on it; see
     # docs/operations/aws-network-policy.md before upgrading.
     # network_policy:
-    #   enabled: true      # set false to keep policies inert
-    #   mode: standard     # only standard is supported
+    #   enabled: true      # false keeps policies inert; to turn it off after it
+    #                      # has been on, follow "Turning it off again" in that doc
     #   event_logs: false  # log allow/deny decisions on each node
 
     # When a node group sets gpu: true, nic installs the NVIDIA GPU Operator on

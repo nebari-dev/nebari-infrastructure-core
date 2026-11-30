@@ -220,11 +220,6 @@ func (p *Provider) Validate(ctx context.Context, projectName string, clusterConf
 		return err
 	}
 
-	if err := validateNetworkPolicy(awsCfg); err != nil {
-		span.RecordError(err)
-		return err
-	}
-
 	// Validate load_balancer_scheme if specified
 	if awsCfg.LoadBalancerScheme != "" && !contains(validLoadBalancerSchemes, awsCfg.LoadBalancerScheme) {
 		err := fmt.Errorf("invalid load_balancer_scheme %q (must be one of: %v)",
@@ -337,6 +332,10 @@ func (p *Provider) Deploy(ctx context.Context, projectName, _ string, clusterCon
 		span.RecordError(err)
 		return err
 	}
+
+	// Sent from Deploy, not Validate, because Validate never runs on deploy
+	// (https://github.com/nebari-dev/nebari-infrastructure-core/issues/520).
+	sendNetworkPolicyWarnings(ctx, awsCfg)
 
 	region := awsCfg.Region
 	span.SetAttributes(attribute.String("aws.region", region))
@@ -1040,5 +1039,14 @@ func (p *Provider) InfraSettings(clusterConfig *config.ClusterConfig) cluster.In
 			"service.beta.kubernetes.io/aws-load-balancer-nlb-target-type": "ip",
 			"service.beta.kubernetes.io/aws-load-balancer-scheme":          lbScheme,
 		},
+	}
+}
+
+// sendNetworkPolicyWarnings sends each NetworkPolicyWarnings entry as a status
+// warning.
+func sendNetworkPolicyWarnings(ctx context.Context, awsCfg *Config) {
+	for _, warning := range awsCfg.NetworkPolicyWarnings() {
+		status.Send(ctx, status.NewUpdate(status.LevelWarning, warning).
+			WithResource("provider").WithAction("deploy"))
 	}
 }

@@ -2,6 +2,7 @@ package aws
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -668,6 +669,38 @@ func TestToTFVarsNetworkPolicy(t *testing.T) {
 				if _, ok := decoded[key]; !ok {
 					t.Errorf("TFVars JSON is missing %q", key)
 				}
+			}
+		})
+	}
+}
+
+// TestMainTFNetworkPolicyWiring reads the embedded main.tf and checks that each
+// network policy variable reaches the right module input. The module defaults
+// vpc_cni_network_policy_enabled to false, so a dropped, hardcoded or swapped
+// line here silently turns enforcement off.
+func TestMainTFNetworkPolicyWiring(t *testing.T) {
+	mainTF, err := tofuTemplates.ReadFile("templates/main.tf")
+	if err != nil {
+		t.Fatalf("read embedded templates/main.tf: %v", err)
+	}
+
+	tests := []struct {
+		moduleInput string
+		variable    string
+	}{
+		{moduleInput: "vpc_cni_network_policy_enabled", variable: "network_policy_enabled"},
+		{moduleInput: "vpc_cni_network_policy_event_logs", variable: "network_policy_event_logs"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.moduleInput, func(t *testing.T) {
+			re := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(tt.moduleInput) + `\s*=\s*(\S+)\s*$`)
+			m := re.FindAllSubmatch(mainTF, -1)
+			if len(m) != 1 {
+				t.Fatalf("expected exactly one %s assignment in templates/main.tf, found %d", tt.moduleInput, len(m))
+			}
+			if got, want := string(m[0][1]), "var."+tt.variable; got != want {
+				t.Fatalf("%s = %s, want %s", tt.moduleInput, got, want)
 			}
 		})
 	}

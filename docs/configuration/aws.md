@@ -79,7 +79,6 @@ addon.
 | Field | YAML Key | Type | Required | Description |
 |-------|----------|------|----------|-------------|
 | Enabled | `enabled` | `*bool` | No | Enforce NetworkPolicy (the addon's enableNetworkPolicy). Default: true. |
-| Mode | `mode` | string | No | Enforcement mode. Only standard is supported: a pod no NetworkPolicy selects is open. Default: standard. |
 | EventLogs | `event_logs` | bool | No | Log allow and deny decisions on each node (nodeAgent.enablePolicyEventLogs), for debugging denied traffic. Default: false. |
 
 ---
