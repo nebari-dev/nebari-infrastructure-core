@@ -2645,3 +2645,70 @@ func TestNebariOperatorTemplate_ImagePin(t *testing.T) {
 	// inheriting the Helm chart's appVersion. Its pin is tag@digest.
 	assertDigestPin(t, values.Manager.Image.Tag, "")
 }
+
+func TestLandingPageTemplate_ImagePin(t *testing.T) {
+	content, err := templates.ReadFile("templates/values/nebari-landingpage/base.yaml")
+	if err != nil {
+		t.Fatalf("failed to read nebari-landingpage base values template: %v", err)
+	}
+
+	data := TemplateData{
+		Domain:                       "test.example.com",
+		KeycloakServiceURL:           "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080",
+		KeycloakIssuerURL:            "https://keycloak.test.example.com",
+		KeycloakRealm:                "nebari",
+		KeycloakAdminSecretName:      "keycloak-admin-credentials",
+		KeycloakAdminSecretNamespace: "keycloak",
+	}
+
+	processed, err := processTemplate("values/nebari-landingpage/base.yaml", content, data)
+	if err != nil {
+		t.Fatalf("processTemplate(base) error: %v", err)
+	}
+
+	type image struct {
+		Repository string `yaml:"repository"`
+		Tag        string `yaml:"tag"`
+	}
+	var values struct {
+		Frontend struct {
+			Image image `yaml:"image"`
+		} `yaml:"frontend"`
+		WebAPI struct {
+			Image image `yaml:"image"`
+		} `yaml:"webapi"`
+	}
+
+	if err := yaml.Unmarshal(processed, &values); err != nil {
+		t.Fatalf("nebari-landingpage Helm values are not valid YAML: %v\n%s", err, processed)
+	}
+
+	// The nebari-landing chart builds each image as repository:tag with no
+	// digest field, so the pin is tag@digest inside tag. webapi.image also
+	// feeds the chart's healthprober deployment, so its pin covers both.
+	tests := []struct {
+		field          string
+		got            image
+		wantRepository string
+	}{
+		{
+			field:          "frontend.image",
+			got:            values.Frontend.Image,
+			wantRepository: "quay.io/nebari/nebari-landing",
+		},
+		{
+			field:          "webapi.image",
+			got:            values.WebAPI.Image,
+			wantRepository: "quay.io/nebari/nebari-webapi",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.field, func(t *testing.T) {
+			if tt.got.Repository != tt.wantRepository {
+				t.Errorf("%s.repository = %q, want %q", tt.field, tt.got.Repository, tt.wantRepository)
+			}
+			assertDigestPin(t, tt.got.Tag, "")
+		})
+	}
+}

@@ -12,6 +12,7 @@ metadata:
     app.kubernetes.io/name: envoy-gateway
     app.kubernetes.io/managed-by: nebari-infrastructure-core
 spec:
+  mergeType: StrategicMerge
   provider:
     type: Kubernetes
     kubernetes:
