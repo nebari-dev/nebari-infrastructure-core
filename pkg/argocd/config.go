@@ -7,7 +7,7 @@ import (
 
 const (
 	// defaultChartVersion is the Argo CD Helm chart version NIC installs.
-	// Chart 10.10.5 installs Argo CD v3.5.5. Prefer the newest patch of a
+	// Chart 10.11.7 installs Argo CD v3.5.7. Prefer the newest patch of a
 	// supported Argo CD minor: upstream ships its fixes, security ones
 	// included, as patch releases on the supported minors only, and the
 	// argo-helm chart stopped tracking 3.4 patches after chart 10.2.0.
@@ -23,7 +23,7 @@ const (
 	// gained in 3.4 (argoproj/argo-cd#26768, cherry-picked to release-3.4
 	// as #26919). Downgrading below 3.4 would make overlays fail silently
 	// rather than error.
-	defaultChartVersion = "10.10.5"
+	defaultChartVersion = "10.11.7"
 
 	// DefaultNamespace is the namespace Argo CD is installed into.
 	DefaultNamespace = "argocd"
@@ -167,7 +167,7 @@ g, /argocd-viewers, role:readonly`
 // DefaultConfig returns the default Argo CD configuration
 func DefaultConfig() Config {
 	return Config{
-		Version:     defaultChartVersion, // Chart version that installs Argo CD v3.5.5
+		Version:     defaultChartVersion, // Chart version that installs Argo CD v3.5.7
 		Namespace:   DefaultNamespace,
 		ReleaseName: DefaultNamespace,
 		Timeout:     5 * time.Minute,
