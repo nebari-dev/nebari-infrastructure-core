@@ -128,6 +128,11 @@ release:
   draft: false
   prerelease: auto
   mode: replace
+  # Attach the installer to every release, so releases/latest/download/install.sh
+  # always serves the script that shipped with the latest release (nebari.dev/install.sh
+  # redirects there) instead of whatever is on main.
+  extra_files:
+    - glob: ./scripts/install.sh
   header: |
     ## Nebari Infrastructure Core {{ .Tag }}
 
