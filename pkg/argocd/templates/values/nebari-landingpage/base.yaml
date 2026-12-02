@@ -5,8 +5,14 @@ frontend:
     realm: "{{ .KeycloakRealm }}"
   oauth2Proxy:
     oidcIssuerUrl: "{{ .KeycloakIssuerURL }}/realms/{{ .KeycloakRealm }}"
+  image:
+    repository: quay.io/nebari/nebari-landing
+    tag: "0.1.6@sha256:6b8ddaee36b4183b77033be880332f2367e85d0c67078b279795df82a3c78696"
 
 webapi:
+  image:
+    repository: quay.io/nebari/nebari-webapi
+    tag: "0.1.6@sha256:c76335738586fc76b6ce11e4e1ef18e36caf5c42346ae507aed3d73f7a4da066"
   keycloak:
     # In-cluster URL for JWK fetching (fast, no TLS hop).
     url: "{{ .KeycloakServiceURL }}"

@@ -4,8 +4,18 @@ crds:
 # useDefaultCAs source in the nebari-trust-bundle Bundle; trust-manager
 # rejects such Bundles when it runs without a default package. Enabled
 # by chart default, pinned explicitly because the Bundle depends on it.
+image:
+  repository: quay.io/jetstack/trust-manager
+  tag: "v0.22.1"
+  digest: "sha256:23e2ab0711d77c3d25a7297d480883e8d037659db88dcdc0dab788a08a1b2097"
+
 defaultPackage:
   enabled: true
+defaultPackageImage:
+  repository: quay.io/jetstack/trust-pkg-debian-bookworm
+  tag: "20250419-deb12u2.1"
+  digest: "sha256:4965dedbe4f54e19af0eae7fafe2c7be54a0bde257e5130c93401a6d5f9489f6"
+
 app:
   trust:
     namespace: cert-manager
