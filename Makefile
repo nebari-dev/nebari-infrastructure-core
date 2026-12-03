@@ -1,4 +1,4 @@
-.PHONY: help build test test-unit test-integration test-coverage test-race clean fmt vet lint vuln install pre-commit release-snapshot docs starters tofu-lock
+.PHONY: help build test test-unit test-integration test-coverage test-race clean fmt vet lint vuln install pre-commit release-snapshot docs starters tofu-lock images-list images-scan
 
 # Variables
 BINARY_NAME=nic
@@ -30,6 +30,14 @@ docs: ## Generate CLI and configuration reference documentation
 starters: ## Generate the Nebi starter workspaces into dist/starters
 	@echo "Generating starters..."
 	go run ./cmd/starters -out dist/starters
+
+images-list: ## List deployed images and who sets them (needs network for chart repos)
+	go run ./cmd/imagepin list
+
+images-scan: ## Render NIC, list deployed images and scan them with Trivy, as CI does (needs network, trivy, jq)
+	@rm -rf dist/image-scan && mkdir -p dist/image-scan
+	go run ./cmd/imagepin inventory -o dist/image-scan/inventory.json
+	bash scripts/image-scan.sh dist/image-scan/inventory.json dist/image-scan
 
 build-all: ## Build binaries for all platforms
 	@echo "Building for all platforms..."

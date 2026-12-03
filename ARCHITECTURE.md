@@ -18,6 +18,7 @@ This document provides a comprehensive map of the nebari-infrastructure-core cod
 ```
 nebari-infrastructure-core/
 ├── cmd/nic/              # CLI application entry point
+├── cmd/imagepin/         # Dev tool: lists the container images NIC deploys, for scanning (not imported by nic)
 ├── pkg/                  # Reusable library packages
 │   ├── providers/        # Provider implementations
 │   │   ├── cluster/      # Cloud/cluster provider implementations
@@ -443,6 +444,7 @@ defer cleanup()
 | `.github/workflows/publish-starters.yml` | Publishes the starter workspaces to quay.io once the channel carries the release; fired by `release.yml` and retried on a cron |
 | `.github/workflows/starters.yml` | Validates the generated starter workspaces on PRs |
 | `.github/workflows/deployment-tests.yml` | Real-cloud deploy tests, one job per provider |
+| `.github/workflows/image-security.yml` | Lists every image NIC deploys and scans it with Trivy, nightly and on PRs that change deployed images; report-only |
 
 ### Scripts
 
@@ -456,6 +458,7 @@ defer cleanup()
 | `scripts/govulncheck-gate.sh` | Fails CI on vulnerabilities that have a fix available |
 | `scripts/pre-commit-tofu-lock.sh` | Keeps the OpenTofu lockfile in step with the embedded templates |
 | `scripts/verify-tls-proxy.sh` | Checks a deployment behind a TLS-inspecting corporate proxy |
+| `scripts/image-scan.sh` | Generates SBOMs and Trivy findings for every image in an `imagepin` inventory; used by `image-security.yml` and `make images-scan` |
 
 ## Key Architectural Principles
 
