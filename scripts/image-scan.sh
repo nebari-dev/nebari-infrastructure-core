@@ -14,6 +14,8 @@
 #   findings.jsonl                      every finding, one line each, tagged with its image and platform
 #   platform-gaps.txt                   platforms a vendor doesn't publish an image for
 #   failures.txt                        images that couldn't be pulled or scanned
+#   retries.txt                         attempts that failed and were retried (e.g. registry 429s)
+#   logs/<image>__<platform>.log        Trivy's errors for each attempt
 #   summary.md                          counts per image and platform (CI appends it to the job summary)
 #
 # Findings never fail this script: it reports, it doesn't gate. Neither does a
@@ -57,9 +59,11 @@ fi
 mkdir -p "$out/sbom" "$out/findings" "$out/logs"
 failures="$out/failures.txt"
 gaps="$out/platform-gaps.txt"
+retries="$out/retries.txt"
 results="$out/logs/results.jsonl" # one line per target: its outcome
 : >"$failures"
 : >"$gaps"
+: >"$retries"
 : >"$results"
 
 # One scan target per image and platform, with what the summary and findings
@@ -83,14 +87,23 @@ image_id() {
   jq -r '.metadata.component.properties[]? | select(.name == "aquasecurity:trivy:ImageID") | .value' "$1"
 }
 
+# last_error prints the last error Trivy logged, shortened to one line.
+last_error() {
+  grep -E 'FATAL|ERROR' "$1" | tail -n1 | cut -c1-300 || true
+}
+
 # scan_target pulls one image for one platform, writes its SBOM and findings,
 # and prints its outcome: ok, gap or failed. Transient errors (registry rate
-# limits, timeouts) are retried; a platform gap is not.
+# limits, timeouts) are retried; a platform gap is not. Every attempt's errors
+# are kept in the log, and each retry is reported on stderr and in retries.txt,
+# so a run that recovered from a 429 still shows it.
 scan_target() {
-  local ref="$1" platform="$2" f="$3" log="$out/logs/$3.log" attempt
+  local ref="$1" platform="$2" f="$3" log="$out/logs/$3.log" attempt err
+  : >"$log"
   for attempt in 1 2 3; do
+    echo "--- attempt $attempt of 3" >>"$log"
     if trivy -q image --image-src remote --platform "$platform" \
-        --format cyclonedx --output "$out/sbom/$f.cdx.json" "$ref" 2>"$log"; then
+        --format cyclonedx --output "$out/sbom/$f.cdx.json" "$ref" 2>>"$log"; then
       if trivy -q sbom --format json --output "$out/findings/$f.json" "$out/sbom/$f.cdx.json" 2>>"$log"; then
         echo ok
         return
@@ -100,7 +113,12 @@ scan_target() {
       echo gap
       return
     fi
-    ((attempt < 3)) && sleep $((attempt * 20))
+    if ((attempt < 3)); then
+      err="$(last_error "$log")"
+      echo "retry $platform  $ref (attempt $attempt of 3 failed): $err" >&2
+      echo "$ref ($platform) attempt $attempt of 3: $err" >>"$retries"
+      sleep $((attempt * 20))
+    fi
   done
   rm -f "$out/sbom/$f.cdx.json" "$out/findings/$f.json"
   echo failed
@@ -119,7 +137,7 @@ while IFS= read -r t; do
       ;;
     *)
       echo "FAIL  $platform  $ref (see $out/logs/$f.log)"
-      echo "scan  $ref ($platform): $(grep -m1 -E 'FATAL|ERROR' "$out/logs/$f.log" | cut -c1-300 || true)" >>"$failures"
+      echo "scan  $ref ($platform): $(last_error "$out/logs/$f.log")" >>"$failures"
       ;;
   esac
   jq -c --arg o "$outcome" '. + {outcome: $o}' <<<"$t" >>"$results"
@@ -176,7 +194,7 @@ done >"$out/findings.jsonl"
 
 # Counts per image and platform; every target listed (including ones with no
 # findings), then the platform gaps and any functional failures.
-jq -rs --slurpfile f "$out/findings.jsonl" --rawfile fail "$failures" --rawfile gaps "$gaps" '
+jq -rs --slurpfile f "$out/findings.jsonl" --rawfile fail "$failures" --rawfile gaps "$gaps" --rawfile retries "$retries" '
   def count($xs; $s): $xs | map(select(. == $s)) | length;
   . as $targets
   | ($f | map(.severity)) as $all
@@ -188,6 +206,8 @@ jq -rs --slurpfile f "$out/findings.jsonl" --rawfile fail "$failures" --rawfile 
     "",
     "\($rows | map(select(.outcome == "ok")) | length) of \($rows | map(select(.outcome != "gap")) | length) image/platform scans completed (\($rows | map(select(.outcome == "gap")) | length) not published for that platform). Findings: **\(count($all; "CRITICAL")) critical**, \(count($all; "HIGH")) high, \(count($all; "MEDIUM")) medium, \(count($all; "LOW")) low.",
     "Details for every finding are in the `findings.jsonl` artifact.",
+    (($retries | split("\n") | map(select(length > 0)) | length) as $n
+     | if $n > 0 then "\($n) failed attempt(s) were retried (registry rate limits or other transient errors); see `retries.txt` in the artifact." else empty end),
     "",
     "_These are unassessed scanner matches: a finding means an installed package version matches a published advisory, not that NIC is confirmed affected._",
     "",
