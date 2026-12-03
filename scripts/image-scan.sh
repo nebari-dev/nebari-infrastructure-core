@@ -51,6 +51,10 @@ if [[ ! -f "$inventory" ]]; then
   echo "inventory not found: $inventory" >&2
   exit 1
 fi
+if ! jq -e '(.images | length) > 0' "$inventory" >/dev/null; then
+  echo "inventory has no images or is not valid JSON: $inventory" >&2
+  exit 1
+fi
 if ((${#platforms[@]} == 0)); then
   echo "PLATFORMS is empty" >&2
   exit 1
@@ -93,8 +97,9 @@ last_error() {
 }
 
 # scan_target pulls one image for one platform, writes its SBOM and findings,
-# and prints its outcome: ok, gap or failed. Transient errors (registry rate
-# limits, timeouts) are retried; a platform gap is not. Every attempt's errors
+# and prints its outcome: ok, gap or failed. Every error except a platform gap
+# is retried (meant for registry rate limits and timeouts; a permanent error
+# such as a missing tag fails after 3 attempts). Every attempt's errors
 # are kept in the log, and each retry is reported on stderr and in retries.txt,
 # so a run that recovered from a 429 still shows it.
 scan_target() {
@@ -193,18 +198,21 @@ jq -c 'select(.outcome == "ok")' "$results" | while IFS= read -r t; do
 done >"$out/findings.jsonl"
 
 # Counts per image and platform; every target listed (including ones with no
-# findings), then the platform gaps and any functional failures.
-jq -rs --slurpfile f "$out/findings.jsonl" --rawfile fail "$failures" --rawfile gaps "$gaps" --rawfile retries "$retries" '
+# findings), then the platform gaps and any functional failures. The
+# inventory's notes name what rendering can't see; they come before the table
+# so a clean table isn't read as "everything is clean".
+jq -rs --slurpfile inv "$inventory" --slurpfile f "$out/findings.jsonl" --rawfile fail "$failures" --rawfile gaps "$gaps" --rawfile retries "$retries" '
   def count($xs; $s): $xs | map(select(. == $s)) | length;
   . as $targets
   | ($f | map(.severity)) as $all
   | ($targets | map(. as $t | ($f | map(select(.image == $t.image and .platform == $t.platform)) | map(.severity)) as $s | {
       name: $t.image, platform: $t.platform, setBy: $t.setBy, status: $t.status, outcome: $t.outcome,
-      c: count($s; "CRITICAL"), h: count($s; "HIGH"), m: count($s; "MEDIUM"), l: count($s; "LOW")
+      c: count($s; "CRITICAL"), h: count($s; "HIGH"), m: count($s; "MEDIUM"), l: count($s; "LOW"),
+      u: count($s; "UNKNOWN")
     }) | sort_by({failed: 0, ok: 1, gap: 2}[.outcome], -.c, -.h, -.m, .name, .platform)) as $rows
   | "## Image vulnerability scan",
     "",
-    "\($rows | map(select(.outcome == "ok")) | length) of \($rows | map(select(.outcome != "gap")) | length) image/platform scans completed (\($rows | map(select(.outcome == "gap")) | length) not published for that platform). Findings: **\(count($all; "CRITICAL")) critical**, \(count($all; "HIGH")) high, \(count($all; "MEDIUM")) medium, \(count($all; "LOW")) low.",
+    "\($rows | map(select(.outcome == "ok")) | length) of \($rows | map(select(.outcome != "gap")) | length) image/platform scans completed (\($rows | map(select(.outcome == "gap")) | length) not published for that platform). Findings: **\(count($all; "CRITICAL")) critical**, \(count($all; "HIGH")) high, \(count($all; "MEDIUM")) medium, \(count($all; "LOW")) low, \(count($all; "UNKNOWN")) unknown.",
     "Details for every finding are in the `findings.jsonl` artifact.",
     (($retries | split("\n") | map(select(length > 0)) | length) as $n
      | if $n > 0 then "\($n) failed attempt(s) were retried (registry rate limits or other transient errors); see `retries.txt` in the artifact." else empty end),
@@ -213,12 +221,20 @@ jq -rs --slurpfile f "$out/findings.jsonl" --rawfile fail "$failures" --rawfile 
     "",
     "_Images are scanned by tag; a tag can move between this scan and a deployment._",
     "",
-    "| Image | Platform | Set by | Status | Critical | High | Medium | Low |",
-    "|---|---|---|---|--:|--:|--:|--:|",
+    "_An image Trivy can'\''t assess (no packages detected, or an end-of-life distro) shows as 0._",
+    "",
+    (($inv[0].notes // []) as $notes
+     | if ($notes | length) > 0 then
+         "### Not covered by this scan", "",
+         "What the table below doesn'\''t show, or shows differently from a deployment:", "",
+         ($notes[] | "- \(.)"), ""
+       else empty end),
+    "| Image | Platform | Set by | Status | Critical | High | Medium | Low | Unknown |",
+    "|---|---|---|---|--:|--:|--:|--:|--:|",
     ($rows[] |
-      if .outcome == "failed" then "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | scan failed | | | |"
-      elif .outcome == "gap" then "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | not published | | | |"
-      else "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | \(.c) | \(.h) | \(.m) | \(.l) |" end),
+      if .outcome == "failed" then "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | scan failed | | | | |"
+      elif .outcome == "gap" then "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | not published | | | | |"
+      else "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | \(.c) | \(.h) | \(.m) | \(.l) | \(.u) |" end),
     (if ($gaps | length) > 0 then
       "", "### Platform gaps", "",
       "Images the vendor doesn'\''t publish for a platform NIC supports. Deployments on that platform can'\''t run them.",

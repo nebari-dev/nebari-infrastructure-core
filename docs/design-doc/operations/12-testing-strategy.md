@@ -89,6 +89,7 @@ Other workflows in `.github/workflows/`:
 - `publish-starters.yml` - publishes the starter workspaces to quay.io once the prefix.dev channel carries the release; fired by `release.yml` and retried hourly
 - `starters.yml` - validates the generated starter workspaces on PRs
 - `opentofu-lockfile-drift.yml` - fails PRs whose tofu lockfiles are stale or missing platform hashes
+- `image-security.yml` - scans the images NIC's manifests and charts render with Trivy, nightly and on PRs that touch `pkg/`, `cmd/imagepin`, the scan script, `go.mod`/`go.sum` or the workflow; report-only, fails only when an image can't be rendered, pulled or scanned
 - `add-to-project.yaml` - GitHub Projects auto-add
 
 ### CI prerequisites (state outside this repository)

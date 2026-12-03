@@ -31,10 +31,10 @@ starters: ## Generate the Nebi starter workspaces into dist/starters
 	@echo "Generating starters..."
 	go run ./cmd/starters -out dist/starters
 
-images-list: ## List deployed images and who sets them (needs network for chart repos)
+images-list: ## List rendered images and who sets them (needs network for chart repos)
 	go run ./cmd/imagepin list
 
-images-scan: ## Render NIC, list deployed images and scan them with Trivy, as CI does (needs network, trivy, jq)
+images-scan: ## Render NIC, list the rendered images and scan them with Trivy, as CI does (needs network, trivy, jq)
 	@rm -rf dist/image-scan && mkdir -p dist/image-scan
 	go run ./cmd/imagepin inventory -o dist/image-scan/inventory.json
 	bash scripts/image-scan.sh dist/image-scan/inventory.json dist/image-scan

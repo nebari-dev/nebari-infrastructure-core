@@ -1,9 +1,11 @@
 name: Container Image Security
 
-# Scans every container image NIC deploys (#745): builds the inventory with
-# cmd/imagepin, then for each image and platform (linux/amd64, linux/arm64)
-# generates an SBOM and scans it with Trivy (scripts/image-scan.sh, which runs
-# the same way locally: make images-scan).
+# Scans the images NIC's manifests and charts render (#745): builds the
+# inventory with cmd/imagepin, then for each image and platform (linux/amd64,
+# linux/arm64) generates an SBOM and scans it with Trivy
+# (scripts/image-scan.sh, which runs the same way locally: make images-scan).
+# Images that rendering can't see are listed in the job summary under
+# "Not covered by this scan".
 #
 # Images are scanned by tag, exactly as NIC renders them; a tag can move
 # between a scan and a deployment. Digest pinning, scanning by digest and a
@@ -18,8 +20,8 @@ name: Container Image Security
 # The Trivy database cache (~1 GB) holds a single copy. Only scheduled and
 # manual runs on main write it, at most once a day, and the prune-trivy-cache
 # job then deletes older copies; PR runs restore it read-only. Trivy
-# re-downloads a stale database itself, so the cache only saves the download
-# for runs on the same day.
+# re-downloads the database when the cached copy is past its update time, so a
+# restored copy may still be refreshed.
 
 on:
   schedule:
@@ -135,7 +137,8 @@ jobs:
           retention-days: 90
 
   # Keeps the Trivy database cache to today's single copy. Runs after the scan
-  # job so today's copy exists before older ones go; never fails the workflow.
+  # job so today's copy exists before older ones go. It is designed not to
+  # fail the workflow: cache list and delete errors only warn.
   prune-trivy-cache:
     name: Prune Trivy database cache
     needs: scan

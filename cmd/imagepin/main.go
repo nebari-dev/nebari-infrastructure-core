@@ -1,5 +1,5 @@
-// Command imagepin inventories the container images NIC deploys, so they can
-// be reviewed and scanned for vulnerabilities.
+// Command imagepin inventories the images NIC's manifests and charts render,
+// so they can be reviewed and scanned for vulnerabilities.
 //
 // It renders NIC's own GitOps output (pkg/argocd.WriteAllToGit), then renders
 // every vendor Helm chart those Argo CD Applications reference, at the pinned

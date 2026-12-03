@@ -42,8 +42,8 @@ type renderer struct {
 }
 
 // target is one Helm source of one Argo CD Application: a chart fetched at its
-// pinned version, plus the NIC values Argo CD would pass to it. Keeping it
-// lets later steps re-render the same chart with changed values.
+// pinned version, plus the NIC values Argo CD would pass to it. Recorded for a
+// later re-render step (phase 2's plan); nothing in this phase reads it.
 type target struct {
 	label     string // where it comes from, for reports
 	chartPath string // local copy of the chart
@@ -323,7 +323,7 @@ func (r *renderer) fetchGitChart(ctx context.Context, repo, revision, path strin
 	dir := filepath.Join(r.work, "git-"+filepath.Base(path))
 	cmd := exec.CommandContext(ctx, "git", "clone", "--quiet", "--depth=1", "--branch", revision, "--", repo, dir) //nolint:gosec // HTTPS GitHub URL and revision validated above; no shell.
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("clone %s@%s: %v: %s", repo, revision, err, out)
+		return "", fmt.Errorf("clone %s@%s: %w: %s", repo, revision, err, out)
 	}
 	r.inv.charts = append(r.inv.charts, fmt.Sprintf("%s from %s@%s", path, repo, revision))
 	return filepath.Join(dir, path), nil

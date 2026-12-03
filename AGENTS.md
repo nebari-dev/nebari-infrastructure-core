@@ -81,8 +81,8 @@ make pre-commit-run           # run the hooks across all files
 ### Container Image Scanning
 
 ```bash
-make images-list              # list every image NIC deploys, who sets it, and where (needs network for chart repos)
-make images-scan              # render, inventory and scan every deployed image with Trivy, as CI does (needs trivy, jq)
+make images-list              # list the images NIC's manifests and charts render, who sets each, and where (needs network for chart repos)
+make images-scan              # render, inventory and scan the rendered images with Trivy, as CI does (needs trivy, jq)
 ```
 
 ### Local Kind Cluster
@@ -121,7 +121,7 @@ cmd/nic/                # CLI entry point - thin wrapper: .env loading, telemetr
 cmd/docgen/              # Standalone tool: generates docs/reference/cli/ (from internal/cli.NewRootCmd())
                           # and docs/configuration/ (from provider config structs)
 
-cmd/imagepin/            # Dev tool: lists the container images NIC deploys (from argocd.WriteAllToGit plus
+cmd/imagepin/            # Dev tool: lists the images NIC's manifests and charts render (from argocd.WriteAllToGit plus
                           # every chart it renders) for scanning; not imported by nic. See make images-*
 
 internal/

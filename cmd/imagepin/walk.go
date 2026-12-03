@@ -56,9 +56,8 @@ func (i *inventory) add(ref string, o origin) {
 }
 
 // valuesSet reports whether NIC's values supply this reference. It matches
-// the two ways NIC's values set images: a whole reference in one string
-// (Envoy Gateway, init containers), or a repository plus a tag/digest in
-// separate keys (most charts). This is a heuristic over string values, not a
+// the two ways values set images: a whole reference in one string, or a
+// repository plus a tag/digest in separate keys. This is a heuristic over string values, not a
 // trace of the chart's templates; `list` shows the evidence for review.
 func valuesSet(ref string, values map[string]bool) bool {
 	if values[ref] {
@@ -136,14 +135,39 @@ func (i *inventory) manifest(data []byte, o origin) error {
 				i.notes = append(i.notes, o.source+": CNPG Cluster without imageName uses the operator's built-in Postgres default.")
 			}
 		}
+		if doc["kind"] == "EnvoyProxy" && strings.HasPrefix(apiVersion, "gateway.envoyproxy.io/") && !envoyProxySetsImage(doc) {
+			name, _ := meta["name"].(string)
+			if ns, _ := meta["namespace"].(string); ns != "" {
+				name = ns + "/" + name
+			}
+			i.notes = append(i.notes, o.source+": EnvoyProxy "+name+" sets no proxy image, so the data-plane proxy runs the Envoy Gateway controller's built-in default image, which is not in this inventory and is not scanned.")
+		}
 
 		i.walk(doc, o)
 	}
 }
 
+// envoyProxySetsImage reports whether an EnvoyProxy names the data-plane
+// proxy image, for either of the two ways it can deploy the proxy. Without
+// one, the controller supplies a default compiled into its binary, which no
+// rendered manifest shows.
+func envoyProxySetsImage(doc map[string]any) bool {
+	spec, _ := doc["spec"].(map[string]any)
+	provider, _ := spec["provider"].(map[string]any)
+	kubernetes, _ := provider["kubernetes"].(map[string]any)
+	for _, workload := range []string{"envoyDeployment", "envoyDaemonSet"} {
+		w, _ := kubernetes[workload].(map[string]any)
+		container, _ := w["container"].(map[string]any)
+		if img, _ := container["image"].(string); img != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // imageInText finds image references embedded in strings: controller flags,
-// environment variables, and configuration held in ConfigMaps (Envoy Gateway
-// puts its proxy image there). It requires a '/' so ordinary words don't match.
+// environment variables, and configuration held in ConfigMaps. It requires a
+// '/' so ordinary words don't match.
 var imageInText = regexp.MustCompile(`(?:[a-z0-9.-]+(?::[0-9]+)?/)+[a-z0-9._/-]+(?::[a-zA-Z0-9._-]+(?:@sha256:[a-f0-9]{64})?|@sha256:[a-f0-9]{64})`)
 
 func (i *inventory) walk(value any, o origin) {
