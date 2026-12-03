@@ -215,7 +215,7 @@ jq -rs --slurpfile inv "$inventory" --slurpfile f "$out/findings.jsonl" --rawfil
     "\($rows | map(select(.outcome == "ok")) | length) of \($rows | map(select(.outcome != "gap")) | length) image/platform scans completed (\($rows | map(select(.outcome == "gap")) | length) not published for that platform). Findings: **\(count($all; "CRITICAL")) critical**, \(count($all; "HIGH")) high, \(count($all; "MEDIUM")) medium, \(count($all; "LOW")) low, \(count($all; "UNKNOWN")) unknown.",
     "Details for every finding are in the `findings.jsonl` artifact.",
     (($retries | split("\n") | map(select(length > 0)) | length) as $n
-     | if $n > 0 then "\($n) failed attempt(s) were retried (registry rate limits or other transient errors); see `retries.txt` in the artifact." else empty end),
+     | if $n > 0 then "\($n) failed attempt(s) were retried (registry rate limits and other errors); see `retries.txt` in the artifact." else empty end),
     "",
     "_These are unassessed scanner matches: a finding means an installed package version matches a published advisory, not that NIC is confirmed affected._",
     "",
