@@ -57,8 +57,8 @@ func (i *inventory) add(ref string, o origin) {
 
 // valuesSet reports whether NIC's values supply this reference. It matches
 // the two ways values set images: a whole reference in one string, or a
-// repository plus a tag/digest in separate keys. This is a heuristic over 
-// string values, not a trace of the chart's templates; `list` shows the 
+// repository plus a tag/digest in separate keys. This is a heuristic over
+// string values, not a trace of the chart's templates; `list` shows the
 // evidence for review.
 func valuesSet(ref string, values map[string]bool) bool {
 	if values[ref] {
