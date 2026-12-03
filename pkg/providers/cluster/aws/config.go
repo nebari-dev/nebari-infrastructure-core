@@ -43,7 +43,10 @@ type Config struct {
 	Longhorn                  *longhorn.Config                 `yaml:"longhorn,omitempty"`
 	AWSLoadBalancerController *AWSLoadBalancerControllerConfig `yaml:"aws_load_balancer_controller,omitempty"`
 	ClusterAutoscaler         *ClusterAutoscalerConfig         `yaml:"cluster_autoscaler,omitempty"`
-	LoadBalancerScheme        string                           `yaml:"load_balancer_scheme,omitempty"`
+	// NetworkPolicy enforcement by the VPC CNI. On by default. Turning it on for
+	// an existing cluster starts enforcing every NetworkPolicy already on it.
+	NetworkPolicy      *NetworkPolicyConfig `yaml:"network_policy,omitempty"`
+	LoadBalancerScheme string               `yaml:"load_balancer_scheme,omitempty"`
 	// EnableIRSA toggles creation of the EKS OIDC provider for IAM Roles for
 	// Service Accounts. When unset, the upstream module default (true) applies.
 	// Set false when the cluster relies exclusively on EKS Pod Identity, or
@@ -162,6 +165,42 @@ func (c *Config) ClusterAutoscalerImageTag() string {
 		return ""
 	}
 	return fmt.Sprintf("v%s.0", c.KubernetesVersion)
+}
+
+// NetworkPolicyConfig configures NetworkPolicy enforcement by the VPC CNI
+// addon.
+type NetworkPolicyConfig struct {
+	// Enforce NetworkPolicy (the addon's enableNetworkPolicy). Default: true.
+	Enabled *bool `yaml:"enabled,omitempty"`
+	// Log allow and deny decisions on each node (nodeAgent.enablePolicyEventLogs),
+	// for debugging denied traffic. Default: false.
+	EventLogs bool `yaml:"event_logs,omitempty"`
+}
+
+// NetworkPolicyEnabled returns whether the VPC CNI enforces NetworkPolicy.
+// Defaults to true.
+func (c *Config) NetworkPolicyEnabled() bool {
+	if c.NetworkPolicy == nil || c.NetworkPolicy.Enabled == nil {
+		return true
+	}
+	return *c.NetworkPolicy.Enabled
+}
+
+// NetworkPolicyEventLogs returns whether the VPC CNI network policy agent logs
+// allow and deny decisions. Defaults to false.
+func (c *Config) NetworkPolicyEventLogs() bool {
+	return c.NetworkPolicy != nil && c.NetworkPolicy.EventLogs
+}
+
+// NetworkPolicyWarnings returns warnings to show at deploy time. While
+// network_policy.enabled is unset, it warns that enforcement is on by default,
+// because upgrading an existing cluster starts enforcing every NetworkPolicy
+// already on it. Setting enabled to true or false silences it.
+func (c *Config) NetworkPolicyWarnings() []string {
+	if c.NetworkPolicy != nil && c.NetworkPolicy.Enabled != nil {
+		return nil
+	}
+	return []string{"NetworkPolicy enforcement is on by default; on an existing cluster this deploy starts enforcing every NetworkPolicy already on it. See docs/operations/aws-network-policy.md, then set cluster.aws.network_policy.enabled to true or false to silence this warning"}
 }
 
 type NodeGroup struct {
