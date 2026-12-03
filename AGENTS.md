@@ -78,6 +78,13 @@ make pre-commit               # install the pre-commit hooks
 make pre-commit-run           # run the hooks across all files
 ```
 
+### Container Image Scanning
+
+```bash
+make images-list              # list the images NIC's manifests and charts render, who sets each, and where (needs network for chart repos)
+make images-scan              # render, inventory and scan the rendered images with Trivy, as CI does (needs trivy, jq)
+```
+
 ### Local Kind Cluster
 
 ```bash
@@ -113,6 +120,9 @@ cmd/nic/                # CLI entry point - thin wrapper: .env loading, telemetr
 
 cmd/docgen/              # Standalone tool: generates docs/reference/cli/ (from internal/cli.NewRootCmd())
                           # and docs/configuration/ (from provider config structs)
+
+cmd/imagepin/            # Dev tool: lists the images NIC's manifests and charts render (from argocd.WriteAllToGit plus
+                          # every chart it renders) for scanning; not imported by nic. See make images-*
 
 internal/
   └── cli/              # Cobra command tree; imported by cmd/nic (to run) and cmd/docgen (to introspect for docs)
