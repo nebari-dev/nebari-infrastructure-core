@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -170,4 +171,118 @@ func TestDeclaresModule(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestHelmEnabledFlags covers reading a values function's enabled flags from
+// source: the forms gpuOperatorHelmValues uses, and the ways a refactor can
+// break the read, each of which must be an error rather than fewer flags.
+func TestHelmEnabledFlags(t *testing.T) {
+	const header = "package p\n\nconst enabledKey = \"enabled\"\nconst other = \"other\"\n\n"
+	tests := []struct {
+		name    string
+		body    string
+		want    map[string]any
+		wantErr string
+	}{
+		{
+			name: "constant and literal keys; other settings ignored",
+			body: `func values() map[string]any {
+	values := map[string]any{
+		"driver":  map[string]any{enabledKey: false},
+		"toolkit": map[string]any{"enabled": false},
+		"devicePlugin": map[string]any{
+			enabledKey: true,
+			other:      "x",
+			"env":      []any{map[string]any{"name": "A", "value": "b"}},
+		},
+		"daemonsets": map[string]any{"tolerations": []any{}},
+	}
+	return values
+}`,
+			want: map[string]any{
+				"driver":       map[string]any{"enabled": false},
+				"toolkit":      map[string]any{"enabled": false},
+				"devicePlugin": map[string]any{"enabled": true},
+			},
+		},
+		{
+			name:    "function missing",
+			body:    `func somethingElse() {}`,
+			wantErr: "function not found",
+		},
+		{
+			name:    "values built another way",
+			body:    `func values() map[string]any { return map[string]any{"driver": map[string]any{enabledKey: false}} }`,
+			wantErr: "no `values := map[string]any{...}` literal",
+		},
+		{
+			name: "flag computed, not a literal",
+			body: `func values(on bool) map[string]any {
+	values := map[string]any{"driver": map[string]any{enabledKey: on}}
+	return values
+}`,
+			wantErr: "driver: enabled is not a literal true or false",
+		},
+		{
+			name: "no flags at all",
+			body: `func values() map[string]any {
+	values := map[string]any{"daemonsets": map[string]any{"tolerations": []any{}}}
+	return values
+}`,
+			wantErr: "no component enabled flags found",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(header+tt.body+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := helmEnabledFlags(dir, "values")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestGoCharts_GPUOperatorValuesFromSource checks the read against NIC's real
+// gpuOperatorHelmValues: the GPU operator entry gets the flags from its
+// source, not a copy, including the driver and toolkit that decide whether
+// their images are deployed.
+func TestGoCharts_GPUOperatorValuesFromSource(t *testing.T) {
+	root, err := moduleRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := constReader{root: root}
+	charts := goCharts(&c)
+	if c.err != nil {
+		t.Fatal(c.err)
+	}
+	for _, gc := range charts {
+		if gc.defined != awsPkg+"/gpu_operator.go" {
+			continue
+		}
+		for _, component := range []string{"driver", "toolkit"} {
+			m, ok := gc.values[component].(map[string]any)
+			if !ok {
+				t.Fatalf("GPU operator values have no %s flag read from gpuOperatorHelmValues: %v", component, gc.values)
+			}
+			if _, ok := m["enabled"].(bool); !ok {
+				t.Errorf("%s.enabled = %v, want a bool", component, m["enabled"])
+			}
+		}
+		return
+	}
+	t.Fatal("goCharts has no GPU operator entry")
 }
