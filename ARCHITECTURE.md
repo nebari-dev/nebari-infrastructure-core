@@ -459,6 +459,7 @@ defer cleanup()
 | `scripts/pre-commit-tofu-lock.sh` | Keeps the OpenTofu lockfile in step with the embedded templates |
 | `scripts/verify-tls-proxy.sh` | Checks a deployment behind a TLS-inspecting corporate proxy |
 | `scripts/image-scan.sh` | Generates SBOMs and Trivy findings for every image in an `imagepin` inventory; used by `image-security.yml` and `make images-scan` |
+| `scripts/test-image-scan.sh` | Offline tests for `image-scan.sh` with a stubbed `trivy`: inventory checks, the one-time database download, platform gaps, retries, failures, and the not-assessable markers |
 
 ## Key Architectural Principles
 

@@ -83,6 +83,7 @@ make pre-commit-run           # run the hooks across all files
 ```bash
 make images-list              # list the images NIC's manifests and charts render, who sets each, and where (needs network for chart repos)
 make images-scan              # render, inventory and scan the rendered images with Trivy, as CI does (needs trivy, jq)
+./scripts/test-image-scan.sh  # offline tests for scripts/image-scan.sh (stubs trivy; needs jq). Run after changing the script
 ```
 
 ### Local Kind Cluster

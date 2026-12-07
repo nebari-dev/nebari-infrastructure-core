@@ -12,7 +12,9 @@ name: Container Image Security
 # signed attestation of the report come in later phases of #745.
 #
 # Report-only: findings never fail this workflow. It fails only on functional
-# failures: NIC can't be rendered, or an image can't be pulled or scanned.
+# failures: NIC can't be rendered, the Trivy databases can't be downloaded,
+# or an image can't be pulled or scanned.
+#
 # Results stay in this run: the job summary shows counts, and the artifact
 # holds the inventory, SBOMs, per-image findings and findings.jsonl for later
 # reporting and tracking work.
@@ -36,6 +38,8 @@ on:
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/image-security.yml'
+      - 'scripts/image-scan.sh'
+      - 'scripts/test-image-scan.sh'
 
 permissions:
   contents: read

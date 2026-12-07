@@ -18,10 +18,21 @@
 #   logs/<image>__<platform>.log        Trivy's errors for each attempt
 #   summary.md                          counts per image and platform (CI appends it to the job summary)
 #
+# The vulnerability and Java databases are downloaded once, before any image is
+# scanned, with the same retries as a scan. If they can't be downloaded the
+# script exits 1 straight away, naming that cause, instead of failing every
+# image in turn. Every scan then runs with --skip-db-update.
+#
+# An image Trivy can't assess is marked in the summary rather than shown as
+# clean: "no packages detected" when Trivy found nothing to match advisories
+# against, and "end-of-life distro" when the OS no longer gets security
+# updates, so advisories for it stop being published.
+#
 # Findings never fail this script: it reports, it doesn't gate. Neither does a
 # platform a vendor doesn't publish: that is recorded as a limitation for
-# deployments on that platform. It exits 1 only on functional failures: an
-# image that couldn't be pulled or scanned.
+# deployments on that platform. It exits 1 only on functional failures: the
+# Trivy databases couldn't be downloaded, or an image couldn't be pulled or
+# scanned.
 #
 # Platform gaps are detected two ways, because Trivy reports them two ways:
 #   - a multi-platform image (an index) without the platform: Trivy fails with
@@ -32,6 +43,9 @@
 #     the script reads the image's own os/architecture and treats every
 #     platform it doesn't match as a gap, discarding that platform's results.
 #
+# RETRY_DELAY (default 20) is the back-off in seconds before the second attempt;
+# the third waits twice that. scripts/test-image-scan.sh sets it to 0.
+#
 # Usage: scripts/image-scan.sh [inventory.json] [out-dir]
 #   Produce the inventory first: go run ./cmd/imagepin inventory -o dist/image-scan/inventory.json
 set -euo pipefail
@@ -40,6 +54,7 @@ inventory="${1:-dist/image-scan/inventory.json}"
 out="${2:-dist/image-scan}"
 read -r -a platforms <<<"${PLATFORMS:-linux/amd64 linux/arm64}"
 scanned="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+retry_delay="${RETRY_DELAY:-20}"
 
 for tool in trivy jq; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -49,6 +64,12 @@ for tool in trivy jq; do
 done
 if [[ ! -f "$inventory" ]]; then
   echo "inventory not found: $inventory" >&2
+  exit 1
+fi
+# jq 1.6 (Debian 12) exits 0 on an empty file even with -e, so check for one
+# here rather than rely on the jq check below.
+if [[ ! -s "$inventory" ]]; then
+  echo "inventory is empty: $inventory" >&2
   exit 1
 fi
 if ! jq -e '(.images | length) > 0' "$inventory" >/dev/null; then
@@ -86,6 +107,55 @@ fname() { printf '%s__%s' "$1" "$2" | tr '/:@' '___'; }
 # platform. Matched specifically so other errors stay failures.
 gap_message() { printf 'no child with platform %s in index' "$1"; }
 
+# download_dbs fetches the vulnerability and Java databases once, so a
+# database outage is one clear error rather than a failure per image. A cached
+# copy that is still current is reused; a stale one is refreshed.
+download_dbs() {
+  local log="$out/logs/trivy-db.log" attempt
+  : >"$log"
+  for attempt in 1 2 3; do
+    echo "--- attempt $attempt of 3" >>"$log"
+    if trivy -q image --download-db-only 2>>"$log" &&
+      trivy -q image --download-java-db-only 2>>"$log"; then
+      return 0
+    fi
+    if ((attempt < 3)); then
+      echo "retry Trivy databases (attempt $attempt of 3 failed): $(last_error "$log")" >&2
+      echo "Trivy databases attempt $attempt of 3: $(last_error "$log")" >>"$retries"
+      sleep $((attempt * retry_delay))
+    fi
+  done
+  return 1
+}
+
+# image_arch prints the os/architecture of the image Trivy pulls for a
+# platform, retrying like a scan does so one registry 429 isn't a failure.
+image_arch() {
+  local ref="$1" platform="$2" log="$3" attempt actual
+  for attempt in 1 2 3; do
+    if actual="$(trivy -q image --skip-db-update --skip-java-db-update --image-src remote \
+        --platform "$platform" --format json --scanners license "$ref" 2>>"$log" |
+        jq -er '.Metadata.ImageConfig | "\(.os)/\(.architecture)"')"; then
+      echo "$actual"
+      return 0
+    fi
+    if ((attempt < 3)); then
+      echo "retry arch  $platform  $ref (attempt $attempt of 3 failed): $(last_error "$log")" >&2
+      echo "$ref ($platform) os/architecture attempt $attempt of 3: $(last_error "$log")" >>"$retries"
+      sleep $((attempt * retry_delay))
+    fi
+  done
+  return 1
+}
+
+# assessment prints why a scan that completed can't be read as clean, if it
+# can't: Trivy found no packages, or the OS is past end of life.
+assessment() {
+  jq -r 'if ((.Results // []) | length) == 0 then "no packages detected"
+    elif .Metadata.OS.EOSL == true then "end-of-life distro (\(.Metadata.OS.Family) \(.Metadata.OS.Name))"
+    else "" end' "$1"
+}
+
 # image_id prints the image ID Trivy recorded in an SBOM.
 image_id() {
   jq -r '.metadata.component.properties[]? | select(.name == "aquasecurity:trivy:ImageID") | .value' "$1"
@@ -107,9 +177,9 @@ scan_target() {
   : >"$log"
   for attempt in 1 2 3; do
     echo "--- attempt $attempt of 3" >>"$log"
-    if trivy -q image --image-src remote --platform "$platform" \
+    if trivy -q image --skip-db-update --skip-java-db-update --image-src remote --platform "$platform" \
         --format cyclonedx --output "$out/sbom/$f.cdx.json" "$ref" 2>>"$log"; then
-      if trivy -q sbom --format json --output "$out/findings/$f.json" "$out/sbom/$f.cdx.json" 2>>"$log"; then
+      if trivy -q sbom --skip-db-update --skip-java-db-update --format json --output "$out/findings/$f.json" "$out/sbom/$f.cdx.json" 2>>"$log"; then
         echo ok
         return
       fi
@@ -122,12 +192,19 @@ scan_target() {
       err="$(last_error "$log")"
       echo "retry $platform  $ref (attempt $attempt of 3 failed): $err" >&2
       echo "$ref ($platform) attempt $attempt of 3: $err" >>"$retries"
-      sleep $((attempt * 20))
+      sleep $((attempt * retry_delay))
     fi
   done
   rm -f "$out/sbom/$f.cdx.json" "$out/findings/$f.json"
   echo failed
 }
+
+if ! download_dbs; then
+  echo "FAIL: could not download the Trivy databases; no image was scanned. Trivy's errors: $out/logs/trivy-db.log" >&2
+  echo "trivy databases: $(last_error "$out/logs/trivy-db.log")" >>"$failures"
+  printf '## Image vulnerability scan\n\n**No image was scanned:** the Trivy databases could not be downloaded. See `logs/trivy-db.log` in the artifact.\n' >"$out/summary.md"
+  exit 1
+fi
 
 while IFS= read -r t; do
   ref="$(jq -r .image <<<"$t")"
@@ -164,8 +241,7 @@ while IFS= read -r ref; do
   for p in "${platforms[@]}"; do
     f="$(fname "$ref" "$p")"
     [[ -f "$out/sbom/$f.cdx.json" ]] || continue
-    if ! actual="$(trivy -q image --image-src remote --platform "$p" --format json --scanners license "$ref" 2>>"$out/logs/$f.log" |
-      jq -er '.Metadata.ImageConfig | "\(.os)/\(.architecture)"')"; then
+    if ! actual="$(image_arch "$ref" "$p" "$out/logs/$f.log")"; then
       echo "platform  $ref ($p): could not read the os/architecture of the image scanned" >>"$failures"
       jq -c --arg r "$ref" --arg p "$p" 'if .image == $r and .platform == $p then .outcome = "failed" else . end' \
         "$results" >"$results.tmp" && mv "$results.tmp" "$results"
@@ -179,6 +255,16 @@ while IFS= read -r ref; do
       "$results" >"$results.tmp" && mv "$results.tmp" "$results"
   done
 done < <(jq -r '.images[].ref' "$inventory")
+
+# Mark completed scans Trivy couldn't assess, so the summary doesn't show
+# them as clean.
+while IFS= read -r t; do
+  f="$out/findings/$(fname "$(jq -r .image <<<"$t")" "$(jq -r .platform <<<"$t")").json"
+  jq -c --arg a "$(assessment "$f")" '. + {assessment: $a}' <<<"$t"
+done < <(jq -c 'select(.outcome == "ok")' "$results") >"$results.ok"
+jq -c 'select(.outcome != "ok")' "$results" >"$results.rest"
+cat "$results.ok" "$results.rest" >"$results"
+rm -f "$results.ok" "$results.rest"
 
 # One line per finding, tagged with the image it came from: the reference as
 # NIC renders it, the platform scanned, and where in NIC the image is defined.
@@ -208,12 +294,15 @@ jq -rs --slurpfile inv "$inventory" --slurpfile f "$out/findings.jsonl" --rawfil
   | ($targets | map(. as $t | ($f | map(select(.image == $t.image and .platform == $t.platform)) | map(.severity)) as $s | {
       name: $t.image, platform: $t.platform, setBy: $t.setBy, status: $t.status, outcome: $t.outcome,
       c: count($s; "CRITICAL"), h: count($s; "HIGH"), m: count($s; "MEDIUM"), l: count($s; "LOW"),
-      u: count($s; "UNKNOWN")
+      u: count($s; "UNKNOWN"), note: ($t.assessment // "")
     }) | sort_by({failed: 0, ok: 1, gap: 2}[.outcome], -.c, -.h, -.m, .name, .platform)) as $rows
   | "## Image vulnerability scan",
     "",
     "\($rows | map(select(.outcome == "ok")) | length) of \($rows | map(select(.outcome != "gap")) | length) image/platform scans completed (\($rows | map(select(.outcome == "gap")) | length) not published for that platform). Findings: **\(count($all; "CRITICAL")) critical**, \(count($all; "HIGH")) high, \(count($all; "MEDIUM")) medium, \(count($all; "LOW")) low, \(count($all; "UNKNOWN")) unknown.",
     "Details for every finding are in the `findings.jsonl` artifact.",
+    (($rows | map(select(.note == "no packages detected")) | length) as $np
+     | ($rows | map(select(.note | startswith("end-of-life"))) | length) as $eol
+     | if $np + $eol > 0 then "Not assessable: \($np) scan(s) with no packages detected, \($eol) on an end-of-life distro (see the Note column); their counts are not a clean result." else empty end),
     (($retries | split("\n") | map(select(length > 0)) | length) as $n
      | if $n > 0 then "\($n) failed attempt(s) were retried (registry rate limits and other errors); see `retries.txt` in the artifact." else empty end),
     "",
@@ -221,20 +310,18 @@ jq -rs --slurpfile inv "$inventory" --slurpfile f "$out/findings.jsonl" --rawfil
     "",
     "_Images are scanned by tag; a tag can move between this scan and a deployment._",
     "",
-    "_An image Trivy can'\''t assess (no packages detected, or an end-of-life distro) shows as 0._",
-    "",
     (($inv[0].notes // []) as $notes
      | if ($notes | length) > 0 then
          "### Not covered by this scan", "",
          "What the table below doesn'\''t show, or shows differently from a deployment:", "",
          ($notes[] | "- \(.)"), ""
        else empty end),
-    "| Image | Platform | Set by | Status | Critical | High | Medium | Low | Unknown |",
-    "|---|---|---|---|--:|--:|--:|--:|--:|",
+    "| Image | Platform | Set by | Status | Critical | High | Medium | Low | Unknown | Note |",
+    "|---|---|---|---|--:|--:|--:|--:|--:|---|",
     ($rows[] |
-      if .outcome == "failed" then "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | scan failed | | | | |"
-      elif .outcome == "gap" then "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | not published | | | | |"
-      else "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | \(.c) | \(.h) | \(.m) | \(.l) | \(.u) |" end),
+      if .outcome == "failed" then "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | scan failed | | | | | |"
+      elif .outcome == "gap" then "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | not published | | | | | |"
+      else "| `\(.name)` | \(.platform) | \(.setBy) | \(.status) | \(.c) | \(.h) | \(.m) | \(.l) | \(.u) | \(.note) |" end),
     (if ($gaps | length) > 0 then
       "", "### Platform gaps", "",
       "Images the vendor doesn'\''t publish for a platform NIC supports. Deployments on that platform can'\''t run them.",
