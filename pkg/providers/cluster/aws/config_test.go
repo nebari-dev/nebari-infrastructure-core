@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -394,6 +395,144 @@ func TestProviderInfraSettingsStorageClass(t *testing.T) {
 			got := p.InfraSettings(cfg).StorageClass
 			if got != tt.expected {
 				t.Errorf("InfraSettings().StorageClass = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestNetworkPolicyEnabled(t *testing.T) {
+	tests := []struct {
+		name     string
+		config   Config
+		expected bool
+	}{
+		{
+			name:     "nil NetworkPolicy defaults to enabled",
+			config:   Config{NetworkPolicy: nil},
+			expected: true,
+		},
+		{
+			name:     "empty NetworkPolicy defaults to enabled",
+			config:   Config{NetworkPolicy: &NetworkPolicyConfig{}},
+			expected: true,
+		},
+		{
+			name:     "explicitly enabled",
+			config:   Config{NetworkPolicy: &NetworkPolicyConfig{Enabled: boolPtr(true)}},
+			expected: true,
+		},
+		{
+			name:     "explicitly disabled",
+			config:   Config{NetworkPolicy: &NetworkPolicyConfig{Enabled: boolPtr(false)}},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.config.NetworkPolicyEnabled()
+			if got != tt.expected {
+				t.Errorf("NetworkPolicyEnabled() = %v, want %v", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestNetworkPolicyEventLogs(t *testing.T) {
+	tests := []struct {
+		name     string
+		config   Config
+		expected bool
+	}{
+		{
+			name:     "nil NetworkPolicy defaults to off",
+			config:   Config{NetworkPolicy: nil},
+			expected: false,
+		},
+		{
+			name:     "unset defaults to off",
+			config:   Config{NetworkPolicy: &NetworkPolicyConfig{}},
+			expected: false,
+		},
+		{
+			name:     "explicitly on",
+			config:   Config{NetworkPolicy: &NetworkPolicyConfig{EventLogs: true}},
+			expected: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.config.NetworkPolicyEventLogs()
+			if got != tt.expected {
+				t.Errorf("NetworkPolicyEventLogs() = %v, want %v", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestNetworkPolicyWarnings(t *testing.T) {
+	tests := []struct {
+		name        string
+		config      Config
+		wantWarning bool
+	}{
+		{name: "nil block warns", config: Config{}, wantWarning: true},
+		{name: "block without enabled warns", config: Config{NetworkPolicy: &NetworkPolicyConfig{EventLogs: true}}, wantWarning: true},
+		{name: "explicit true is silent", config: Config{NetworkPolicy: &NetworkPolicyConfig{Enabled: boolPtr(true)}}, wantWarning: false},
+		{name: "explicit false is silent", config: Config{NetworkPolicy: &NetworkPolicyConfig{Enabled: boolPtr(false)}}, wantWarning: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.config.NetworkPolicyWarnings()
+			if (len(got) > 0) != tt.wantWarning {
+				t.Fatalf("NetworkPolicyWarnings() = %v, want warning: %v", got, tt.wantWarning)
+			}
+		})
+	}
+}
+
+// TestNetworkPolicyYAMLDecode runs network_policy through the same decode path
+// the CLI uses, so a wrong yaml tag on NetworkPolicyConfig fails here.
+func TestNetworkPolicyYAMLDecode(t *testing.T) {
+	tests := []struct {
+		name          string
+		raw           map[string]any
+		wantEnabled   bool
+		wantEventLogs bool
+	}{
+		{
+			name:          "block absent uses defaults",
+			raw:           map[string]any{},
+			wantEnabled:   true,
+			wantEventLogs: false,
+		},
+		{
+			name:          "enabled false and event_logs true",
+			raw:           map[string]any{"network_policy": map[string]any{"enabled": false, "event_logs": true}},
+			wantEnabled:   false,
+			wantEventLogs: true,
+		},
+		{
+			name:          "enabled true",
+			raw:           map[string]any{"network_policy": map[string]any{"enabled": true}},
+			wantEnabled:   true,
+			wantEventLogs: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cfg Config
+			if err := config.UnmarshalProviderConfig(context.Background(), tt.raw, &cfg); err != nil {
+				t.Fatalf("UnmarshalProviderConfig: %v", err)
+			}
+			if got := cfg.NetworkPolicyEnabled(); got != tt.wantEnabled {
+				t.Errorf("NetworkPolicyEnabled() = %v, want %v", got, tt.wantEnabled)
+			}
+			if got := cfg.NetworkPolicyEventLogs(); got != tt.wantEventLogs {
+				t.Errorf("NetworkPolicyEventLogs() = %v, want %v", got, tt.wantEventLogs)
 			}
 		})
 	}
