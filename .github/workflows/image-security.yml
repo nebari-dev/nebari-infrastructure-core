@@ -1,0 +1,187 @@
+name: Container Image Security
+
+# Scans the images NIC's manifests and charts render (#745): builds the
+# inventory with cmd/imagepin, then for each image and platform (linux/amd64,
+# linux/arm64) generates an SBOM and scans it with Trivy
+# (scripts/image-scan.sh, which runs the same way locally: make images-scan).
+# Images that rendering can't see are listed in the job summary under
+# "Not covered by this scan".
+#
+# Images are scanned by tag, exactly as NIC renders them; a tag can move
+# between a scan and a deployment. Digest pinning, scanning by digest and a
+# signed attestation of the report come in later phases of #745.
+#
+# Report-only: findings never fail this workflow. It fails only on functional
+# failures: NIC can't be rendered, the Trivy databases can't be downloaded,
+# or an image can't be pulled or scanned.
+#
+# Results stay in this run: the job summary shows counts, and the artifact
+# holds the inventory, SBOMs, per-image findings and findings.jsonl for later
+# reporting and tracking work.
+#
+# The Trivy database cache (~1 GB) holds a single copy. Only scheduled and
+# manual runs on main write it, at most once a day, and the prune-trivy-cache
+# job then deletes older copies; PR runs restore it read-only. Trivy
+# re-downloads the database when the cached copy is past its update time, so a
+# restored copy may still be refreshed.
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'pkg/**'
+      - 'cmd/imagepin/**'
+      - 'scripts/image-scan.sh'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/image-security.yml'
+      - 'scripts/image-scan.sh'
+      - 'scripts/test-image-scan.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scan:
+    name: Scan deployed images
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      cache-key: trivy-db-${{ runner.os }}-${{ steps.date.outputs.day }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # Renders NIC and every chart it deploys (needs the chart repositories,
+      # not the image registries). A render failure fails the job here.
+      - name: Build image inventory
+        run: |
+          mkdir -p dist/image-scan
+          go run ./cmd/imagepin inventory -o dist/image-scan/inventory.json
+
+      # The cache key is the UTC date: one copy per day at most. Keying on the
+      # run ID saved a new ~1 GB entry per run and filled the repository's
+      # cache quota (#789).
+      - name: Cache date
+        id: date
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      # Read-only here; the save step below writes it, from main only.
+      - name: Restore Trivy databases
+        id: trivy-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/trivy/db
+            ~/.cache/trivy/java-db
+          key: trivy-db-${{ runner.os }}-${{ steps.date.outputs.day }}
+          restore-keys: |
+            trivy-db-${{ runner.os }}-
+
+      # Pinned release, verified against the checksum Trivy publishes for it.
+      - name: Install Trivy 0.76.1
+        env:
+          TRIVY_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+        run: |
+          curl --fail --location --retry 3 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz \
+            --output "$RUNNER_TEMP/trivy.tar.gz"
+          echo "$TRIVY_SHA256  $RUNNER_TEMP/trivy.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/trivy-bin"
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP/trivy-bin" trivy
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+
+      - name: Generate SBOMs and scan
+        run: bash scripts/image-scan.sh dist/image-scan/inventory.json dist/image-scan
+
+      # Once a day, from main only, and even when the scan step failed, as long
+      # as Trivy downloaded the databases. Skipped when today's copy was
+      # already restored. PR caches would be scoped to the PR and never reused.
+      - name: Save Trivy databases
+        if: >-
+          always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+          && steps.trivy-cache.outputs.cache-matched-key != format('trivy-db-{0}-{1}', runner.os, steps.date.outputs.day)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/trivy/db
+            ~/.cache/trivy/java-db
+          key: trivy-db-${{ runner.os }}-${{ steps.date.outputs.day }}
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [[ -f dist/image-scan/summary.md ]]; then
+            cat dist/image-scan/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No scan summary was produced; see the step logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload scan results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-security-scan
+          path: dist/image-scan/
+          if-no-files-found: warn
+          retention-days: 90
+
+  # Keeps the Trivy database cache to today's single copy. Runs after the scan
+  # job so today's copy exists before older ones go. It is designed not to
+  # fail the workflow: cache list and delete errors only warn.
+  prune-trivy-cache:
+    name: Prune Trivy database cache
+    needs: scan
+    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # delete caches
+    steps:
+      - name: Delete older Trivy database caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PREFIX: trivy-db-${{ runner.os }}-
+          # The key the scan job saved, so a run that crosses midnight UTC
+          # doesn't prune the copy it just wrote.
+          TODAY: ${{ needs.scan.outputs.cache-key }}
+        run: |
+          today="$TODAY"
+          if ! caches="$(gh cache list --key "$PREFIX" --json id,key,ref --limit 100)"; then
+            echo "::warning::could not list caches; nothing pruned"
+            exit 0
+          fi
+          # Keep exactly one entry: today's key, saved from main. Everything
+          # else goes, including copies older PR runs saved under their own
+          # ref, which no other run can restore. Without today's main copy
+          # (or if the scan job never set the key), keep everything rather
+          # than leave none.
+          # shellcheck disable=SC2016 # $k is a jq variable, not a shell one
+          keep='def keep: .key == $k and .ref == "refs/heads/main";'
+          if ! jq -e --arg k "$today" "$keep"' any(.[]; keep)' <<<"$caches" >/dev/null; then
+            echo "::warning::no cache $today from main; keeping the older copies"
+            exit 0
+          fi
+          jq -r --arg k "$today" "$keep"' .[] | select(keep | not) | "\(.id) \(.key) \(.ref)"' <<<"$caches" |
+            while read -r id key ref; do
+              if gh cache delete "$id"; then
+                echo "deleted $key ($ref, id $id)"
+              else
+                echo "::warning::could not delete cache $key ($ref, id $id)"
+              fi
+            done
