@@ -2,12 +2,14 @@ package nic
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/goccy/go-yaml"
-
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
 )
 
 func TestGenerateSecurePassword(t *testing.T) {
@@ -87,104 +89,6 @@ func TestGenerateSecurePasswordError(t *testing.T) {
 	})
 }
 
-func TestCommittedConfig(t *testing.T) {
-	t.Run("rewrites path-based trust_bundle to resolved inline", func(t *testing.T) {
-		const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-		cfg := &config.NebariConfig{
-			TrustBundle: &config.TrustBundleConfig{Path: "/home/operator/org-ca.pem"},
-		}
-
-		committed := committedConfig(cfg, pem)
-
-		if committed.TrustBundle == nil {
-			t.Fatal("TrustBundle should be preserved as inline, got nil")
-		}
-		if committed.TrustBundle.Path != "" {
-			t.Errorf("machine-local path should be dropped, got %q", committed.TrustBundle.Path)
-		}
-		if committed.TrustBundle.Inline != pem {
-			t.Errorf("Inline = %q, want resolved PEM", committed.TrustBundle.Inline)
-		}
-		// Input must not be mutated.
-		if cfg.TrustBundle.Path != "/home/operator/org-ca.pem" || cfg.TrustBundle.Inline != "" {
-			t.Errorf("input cfg.TrustBundle mutated: %+v", cfg.TrustBundle)
-		}
-	})
-
-	t.Run("strips trust_bundle that resolved to empty", func(t *testing.T) {
-		cfg := &config.NebariConfig{
-			TrustBundle: &config.TrustBundleConfig{Path: "   "},
-		}
-
-		committed := committedConfig(cfg, "")
-
-		if committed.TrustBundle != nil {
-			t.Errorf("TrustBundle should be stripped when resolved PEM is empty, got %+v", committed.TrustBundle)
-		}
-	})
-
-	t.Run("leaves unset trust_bundle nil", func(t *testing.T) {
-		committed := committedConfig(&config.NebariConfig{}, "")
-
-		if committed.TrustBundle != nil {
-			t.Errorf("TrustBundle should stay nil, got %+v", committed.TrustBundle)
-		}
-	})
-
-	t.Run("auth env-var names are committed verbatim", func(t *testing.T) {
-		// Deliberate: the config references credentials only by environment
-		// variable name, never by value, so the auth block is safe to commit
-		// as-is and the committed record stays a single source of truth with
-		// the operator's config. This reverses the pre-repository-provider
-		// scrub, which recorded a false empty auth block (see ADR-0015).
-		cfg := &config.NebariConfig{
-			ProjectName: "test",
-			Repository: &config.RepositoryConfig{
-				Providers: map[string]any{
-					"existing": map[string]any{
-						"url":         "git@github.com:org/repo.git",
-						"auth":        map[string]any{"ssh": map[string]any{"env": "MY_SSH_KEY"}},
-						"argocd_auth": map[string]any{"token": map[string]any{"env": "ARGOCD_TOKEN"}},
-					},
-				},
-			},
-		}
-
-		out, err := yaml.Marshal(committedConfig(cfg, ""))
-		if err != nil {
-			t.Fatalf("marshal: %v", err)
-		}
-		s := string(out)
-
-		for _, want := range []string{"MY_SSH_KEY", "ARGOCD_TOKEN", "argocd_auth"} {
-			if !strings.Contains(s, want) {
-				t.Errorf("committed output should contain %q:\n%s", want, s)
-			}
-		}
-	})
-
-	t.Run("marshalled output excludes machine-local trust_bundle path", func(t *testing.T) {
-		const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-		cfg := &config.NebariConfig{
-			ProjectName: "test",
-			TrustBundle: &config.TrustBundleConfig{Path: "/home/operator/org-ca.pem"},
-		}
-
-		out, err := yaml.Marshal(committedConfig(cfg, pem))
-		if err != nil {
-			t.Fatalf("marshal: %v", err)
-		}
-		s := string(out)
-
-		if strings.Contains(s, "/home/operator/org-ca.pem") {
-			t.Errorf("committed output should not contain the local path:\n%s", s)
-		}
-		if !strings.Contains(s, "-----BEGIN CERTIFICATE-----") {
-			t.Errorf("committed output should contain the resolved inline PEM:\n%s", s)
-		}
-	})
-}
-
 func TestEnsurePlanOutSupported(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -230,6 +134,140 @@ func TestEnsurePlanOutSupported(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("error %q does not contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// namedProvider is a cluster provider with no add-ons.
+type namedProvider struct {
+	cluster.Provider
+	name string
+}
+
+func (p namedProvider) Name() string { return p.name }
+
+// addonProvider is a cluster provider that reports add-on values.
+type addonProvider struct {
+	namedProvider
+	values any
+	err    error
+}
+
+func (p addonProvider) AddonValues(context.Context, string, *config.ClusterConfig) (any, error) {
+	return p.values, p.err
+}
+
+func TestAddonValues(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name     string
+		provider cluster.Provider
+		want     any
+		wantErr  error
+	}{
+		{
+			name:     "a provider without add-ons only reports its name",
+			provider: namedProvider{name: "local"},
+			want:     map[string]any{"provider": "local"},
+		},
+		{
+			name:     "a provider with add-ons reports its own values",
+			provider: addonProvider{namedProvider: namedProvider{name: "aws"}, values: map[string]any{"provider": "aws", "vpcId": "vpc-1"}},
+			want:     map[string]any{"provider": "aws", "vpcId": "vpc-1"},
+		},
+		{
+			name:     "an error from the provider is returned",
+			provider: addonProvider{namedProvider: namedProvider{name: "aws"}, err: boom},
+			wantErr:  boom,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := addonValues(context.Background(), &config.NebariConfig{ProjectName: "nebari"}, tt.provider)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("error = %v, want %v", err, tt.wantErr)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNebariRootValues(t *testing.T) {
+	redis := map[string]any{"redis": map[string]any{"auth": map[string]any{"existingSecret": "", "password": "pw"}}}
+	tests := []struct {
+		name     string
+		cfg      *config.NebariConfig
+		trustPEM string
+		want     map[string]any
+	}{
+		{
+			name: "self-signed needs no certificate values",
+			cfg:  &config.NebariConfig{Certificate: &config.CertificateConfig{Type: config.CertificateTypeSelfSigned}},
+			want: map[string]any{"nebari-landing": redis},
+		},
+		{
+			name: "no certificate block",
+			cfg:  &config.NebariConfig{},
+			want: map[string]any{"nebari-landing": redis},
+		},
+		{
+			name: "let's encrypt with a staging server",
+			cfg: &config.NebariConfig{Certificate: &config.CertificateConfig{
+				Type: config.CertificateTypeLetsEncrypt,
+				ACME: &config.ACMEConfig{Email: "admin@example.com", Server: "https://acme-staging-v02.api.letsencrypt.org/directory"},
+			}},
+			want: map[string]any{
+				"nebari-landing": redis,
+				"certificate": map[string]any{
+					"type": "letsencrypt",
+					"acme": map[string]any{"email": "admin@example.com", "server": "https://acme-staging-v02.api.letsencrypt.org/directory"},
+				},
+			},
+		},
+		{
+			name: "let's encrypt without a server keeps the chart's default",
+			cfg: &config.NebariConfig{Certificate: &config.CertificateConfig{
+				Type: config.CertificateTypeLetsEncrypt,
+				ACME: &config.ACMEConfig{Email: "admin@example.com"},
+			}},
+			want: map[string]any{
+				"nebari-landing": redis,
+				"certificate":    map[string]any{"type": "letsencrypt", "acme": map[string]any{"email": "admin@example.com"}},
+			},
+		},
+		{
+			name: "an existing secret in another namespace",
+			cfg: &config.NebariConfig{Certificate: &config.CertificateConfig{
+				Type:           config.CertificateTypeExisting,
+				ExistingSecret: &config.ExistingSecretRef{Name: "wildcard", Namespace: "certs"},
+			}},
+			want: map[string]any{
+				"nebari-landing": redis,
+				"certificate": map[string]any{
+					"type":           "existing",
+					"existingSecret": map[string]any{"name": "wildcard", "namespace": "certs"},
+				},
+			},
+		},
+		{
+			name:     "a trust bundle",
+			cfg:      &config.NebariConfig{},
+			trustPEM: "-----BEGIN CERTIFICATE-----",
+			want: map[string]any{
+				"nebari-landing": redis,
+				"trust":          map[string]any{"extraCAs": "-----BEGIN CERTIFICATE-----"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := nebariRootValues(tt.cfg, tt.trustPEM, "pw")
+			want := map[string]any{"nebari": tt.want}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("values mismatch\n got: %v\nwant: %v", got, want)
 			}
 		})
 	}
