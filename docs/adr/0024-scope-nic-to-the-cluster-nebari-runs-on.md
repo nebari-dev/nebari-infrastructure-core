@@ -124,7 +124,7 @@ aws.externalDnsRoleArn: arn:aws:iam::0123:role/external-dns
 
 The shared keys only grow. The `nebari-argocd` wrapper reads them by name and passes them to the charts as values, and it is released with Nebari, not with NIC. So NIC never renames or removes one without a deprecation period, and an older Nebari keeps working on a newer NIC. The provider keys can change freely, because only the add-ons read them and they are released with NIC. A user who takes the add-ons over (see Add-ons) keeps the wrapper matched to their NIC version.
 
-NIC copies the keys to Argo CD's cluster Secret. The ones that enbable features, such as `gpu`, go as labels, and the rest go as annotations. The ApplicationSets in the wrapper charts select on the labels and template the annotations into chart values. On a cluster NIC did not create, the user writes the same values by hand in `cluster.yaml` (see Foundational software).
+NIC copies the keys to Argo CD's cluster Secret. The ones that enbable features, such as `gpu`, go as labels, and the rest go as annotations.[^gitops-bridge] The ApplicationSets in the wrapper charts select on the labels and template the annotations into chart values. On a cluster NIC did not create, the user writes the same values by hand in `cluster.yaml` (see Foundational software).
 
 Running `nic deploy` again is idempotent and only changes the infra and its outputs when the `config.yaml` file has changed. It can also change the version of Argo CD and the add-ons if a new binary shipping new versions is used, and that's how users are expected to upgrade those components. NIC never changes Nebari, the software packs, or any user overrides.
 
@@ -150,7 +150,7 @@ NIC creates two Applications and that's the only way it interacts with ArgoCD:
 | Add-ons | the add-ons wrapper chart, at the version of the `nic` binary | NIC keeps the version matched to the binary, unless the user took it over |
 | Nebari | the `nebari-argocd` wrapper chart, at the exact version this NIC release was tested with | NIC creates it if missing and never touches it again. Users bump the version |
 
-Both point at wrapper charts that contain ApplicationSets instead of plain Applications. The reason is that an ApplicationSet can read the infra outputs from Argo CD's cluster Secret and pass them to the charts as values, which a plain Application can't do. This is what allows NIC to create the Nebari Application once and never touch it again. In the case of Nebari, the wrapper (`nebari-argocd`) also pins the versions of `nebari-base` and `nebari` that were tested together, so upgrading Nebari means bumping one number. It also contains one Application that syncs the `apps/` directory of the user repo, if one is configured.
+Both point at wrapper charts that contain ApplicationSets instead of plain Applications. The reason is that an ApplicationSet can read the infra outputs from Argo CD's cluster Secret and pass them to the charts as values, which a plain Application can't do.[^cluster-generator] This is what allows NIC to create the Nebari Application once and never touch it again. In the case of Nebari, the wrapper (`nebari-argocd`) also pins the versions of `nebari-base` and `nebari` that were tested together, so upgrading Nebari means bumping one number. It also contains one Application that syncs the `apps/` directory of the user repo, if one is configured.
 
 Argo CD itself is installed via the Helm SDK and upgraded on every deploy to the version the binary was tested with, the same as the add-ons. NIC only configures what Argo CD needs to be able to pull charts (i.e., the org CA, the proxy settings, and the repository credentials if the user repo is private). SSO is enabled once Nebari is running, as the identity provider doesn't exist before that. `NebariPlatform` contains the issuer URL in its `spec`, so once it is Ready, NIC reads it and upgrades Argo CD with SSO turned on. This only requires NIC to know about OIDC and not about Keycloak. Who creates the client and its secret is still open (see Consequences).
 
@@ -284,7 +284,7 @@ The foundational software and the operator ship as two Helm charts:
 | `nebari-base` | The controllers and their CRDs: Envoy Gateway, cert-manager, trust-manager, CloudNativePG and the nebari-operator |
 | `nebari` | Everything that uses them: the Gateway, issuers, certificates, the Keycloak database, Keycloak, the OTel collector and the landing page |
 
-They are two charts because the resources in `nebari` need the CRDs and the webhooks from `nebari-base` to be in place first. Installing Nebari is then two commands:
+They are two charts because the resources in `nebari` need the CRDs and the webhooks from `nebari-base` to be in place first.[^crd-charts] Installing Nebari is then two commands:
 
 ```
 helm install nebari-base oci://.../nebari-base --wait
@@ -349,7 +349,7 @@ This means waiting for Nebari is the same command regardless of how it was insta
 kubectl wait nebariplatform/nebari --for=condition=Ready --timeout=20m
 ```
 
-This is the same pattern NebariApp already uses for packs. For these checks the operator only observes, and it does not manage the Gateway, the certificate or Keycloak.
+This is the same pattern NebariApp already uses for packs.[^status] For these checks the operator only observes, and it does not manage the Gateway, the certificate or Keycloak.
 
 `nic deploy` waits for the cluster, then the add-ons, and then `NebariPlatform`, with a timeout. If the platform is not Ready in time, NIC prints the pending conditions and exits with a different code than a failed deploy, as the infrastructure is fine. The usual case is a certificate waiting on a DNS record the user has to create by hand, in which case NIC prints the record. `nic outputs --wait` resumes the wait.
 
@@ -416,3 +416,8 @@ NIC does not read pack metadata or validate pack values either. ADR-0003 planned
 - [ADR-0023: Pack platform contract](https://github.com/nebari-dev/nebari-infrastructure-core/pull/781)
 - [GitOps Bridge](https://github.com/gitops-bridge-dev/gitops-bridge)
 - [Cluster API: clusterctl move](https://cluster-api.sigs.k8s.io/clusterctl/commands/move)
+
+[^gitops-bridge]: This follows [GitOps Bridge](https://github.com/gitops-bridge-dev/gitops-bridge), whose [Terraform module](https://github.com/gitops-bridge-dev/gitops-bridge-argocd-bootstrap-terraform) installs Argo CD and creates the cluster Secret with the enabled add-ons as labels and the infrastructure metadata as annotations, and whose [template repo](https://github.com/gitops-bridge-dev/gitops-bridge-argocd-control-plane-template) has one ApplicationSet per add-on.
+[^cluster-generator]: The ApplicationSet [cluster generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Cluster/) exposes the labels and annotations of the cluster Secret as template parameters, and selects clusters by label.
+[^crd-charts]: Istio is installed the same way, with a [`base` chart](https://istio.io/latest/docs/setup/install/helm/) that contains the CRDs and has to be installed before `istiod`. Helm's best practices describe [separate charts](https://helm.sh/docs/chart_best_practices/custom_resource_definitions/) as one of the two methods to handle CRDs.
+[^status]: Other platforms report their health in a similar way. KubeVirt is [waited on](https://kubevirt.io/user-guide/cluster_admin/installation/) with `kubectl wait kv kubevirt --for condition=Available`, and Calico's [`TigeraStatus`](https://docs.tigera.io/calico/latest/reference/installation/api) reports `Available`, `Progressing` and `Degraded` for each component.
