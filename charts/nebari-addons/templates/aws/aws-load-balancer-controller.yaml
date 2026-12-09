@@ -13,7 +13,7 @@ bundle of the two webhook configurations are therefore ignored after they are
 first created, or every sync would replace them.
 */ -}}
 {{- $infra := .Values.infra }}
-{{- if include "nebari-addons.enabled" (dict "root" $ "name" "aws-load-balancer-controller" "default" (eq (toString $infra.provider) "aws")) }}
+{{- if include "nebari-addons.enabled" (dict "root" $ "name" "aws-load-balancer-controller" "default" (and (eq (toString $infra.provider) "aws") $infra.loadBalancerController)) }}
 {{- $values := dict
       "serviceAccount" (dict "create" true "name" "aws-load-balancer-controller")
       "controllerConfig" (dict "featureGates" (dict "ALBGatewayAPI" false "NLBGatewayAPI" false))
@@ -25,7 +25,7 @@ first created, or every sync would replace them.
 {{- include "nebari-addons.application" (dict
       "root" $
       "name" "aws-load-balancer-controller"
-      "reason" "infra.provider is aws"
+      "reason" "infra.loadBalancerController is true"
       "namespace" "kube-system"
       "repoURL" "https://aws.github.io/eks-charts"
       "chart" "aws-load-balancer-controller"

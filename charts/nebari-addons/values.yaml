@@ -8,6 +8,7 @@ infra: {}
 #  region: us-west-2
 #  kubernetesVersion: "1.34"
 #  vpcId: vpc-0123456789abcdef0
+#  loadBalancerController: true
 #  clusterAutoscaler: true
 #  ebs:
 #    type: gp3
