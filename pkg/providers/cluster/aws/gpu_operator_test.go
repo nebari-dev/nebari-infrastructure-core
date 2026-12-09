@@ -46,45 +46,7 @@ func TestHasGPUNodeGroups(t *testing.T) {
 	}
 }
 
-func TestGPUOperatorHelmValues(t *testing.T) {
-	v := gpuOperatorHelmValues(&Config{})
-
-	// On the EKS NVIDIA AMI the driver and toolkit are preinstalled, so the
-	// operator only layers on the device plugin.
-	componentEnabled := []struct {
-		component string
-		want      bool
-	}{
-		{"driver", false},
-		{"toolkit", false},
-		{"devicePlugin", true},
-	}
-	for _, tt := range componentEnabled {
-		t.Run(tt.component, func(t *testing.T) {
-			m, ok := v[tt.component].(map[string]any)
-			if !ok {
-				t.Fatalf("%s should be a map, got %v", tt.component, v[tt.component])
-			}
-			if m[enabledKey] != tt.want {
-				t.Errorf("%s.enabled = %v, want %v", tt.component, m[enabledKey], tt.want)
-			}
-		})
-	}
-
-	t.Run("MOFED disabled for EFA safety", func(t *testing.T) {
-		dp := v["devicePlugin"].(map[string]any)
-		env, ok := dp["env"].([]any)
-		if !ok || len(env) == 0 {
-			t.Fatalf("devicePlugin.env should set MOFED_ENABLED, got %v", dp["env"])
-		}
-		first, _ := env[0].(map[string]any)
-		if first["name"] != "MOFED_ENABLED" || first["value"] != "false" {
-			t.Errorf("expected MOFED_ENABLED=false, got %v", first)
-		}
-	})
-}
-
-func TestGPUOperatorHelmValuesTolerations(t *testing.T) {
+func TestGPUNodeGroupTolerations(t *testing.T) {
 	tenant := func(team string) Taint {
 		return Taint{Key: "tenant.nebari.dev/group", Value: team, Effect: "NO_SCHEDULE"}
 	}
@@ -95,8 +57,8 @@ func TestGPUOperatorHelmValuesTolerations(t *testing.T) {
 	tests := []struct {
 		name       string
 		nodeGroups map[string]NodeGroup
-		// want is the tolerations added to the chart defaults; nil means
-		// neither list is set and the chart defaults apply.
+		// want is the tolerations for the taints the GPU node groups add to
+		// NIC's own; nil means there are none.
 		want []any
 	}{
 		{
@@ -161,68 +123,17 @@ func TestGPUOperatorHelmValuesTolerations(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			v := gpuOperatorHelmValues(&Config{NodeGroups: tt.nodeGroups})
+			got := gpuNodeGroupTolerations(&Config{NodeGroups: tt.nodeGroups})
 
 			if tt.want == nil {
-				if _, ok := v["daemonsets"]; ok {
-					t.Errorf("daemonsets should be unset, got %v", v["daemonsets"])
-				}
-				if _, ok := v["node-feature-discovery"]; ok {
-					t.Errorf("node-feature-discovery should be unset, got %v", v["node-feature-discovery"])
+				if len(got) != 0 {
+					t.Errorf("expected no tolerations, got %v", got)
 				}
 				return
 			}
-
-			operands := v["daemonsets"].(map[string]any)["tolerations"]
-			if want := append(chartOperandTolerations(), tt.want...); !reflect.DeepEqual(operands, want) {
-				t.Errorf("daemonsets.tolerations = %v, want %v", operands, want)
-			}
-			worker := v["node-feature-discovery"].(map[string]any)["worker"].(map[string]any)["tolerations"]
-			if want := append(chartNFDWorkerTolerations(), tt.want...); !reflect.DeepEqual(worker, want) {
-				t.Errorf("node-feature-discovery.worker.tolerations = %v, want %v", worker, want)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("tolerations = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-// TestGPUOperatorHelmValuesTolerationsLiteral pins the exact Helm values for one
-// tainted GPU node group, spelled out rather than built from the helpers the
-// code uses, so a change to the restated chart defaults or to the toleration
-// shape fails here. The defaults are the gpu-operator v26.3.2 values.yaml lists.
-func TestGPUOperatorHelmValuesTolerationsLiteral(t *testing.T) {
-	v := gpuOperatorHelmValues(&Config{NodeGroups: map[string]NodeGroup{
-		"team-a-gpu": {Instance: "g6.4xlarge", GPU: true, Taints: []Taint{
-			{Key: "tenant.nebari.dev/group", Value: "a", Effect: "NO_SCHEDULE"},
-			{Key: "dedicated", Effect: "NO_EXECUTE"},
-		}},
-	}})
-
-	gpuDefault := map[string]any{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}
-	extra := []any{
-		// A taint without a value keeps an explicit empty value: Equal with
-		// value "" matches only a taint whose value is empty.
-		map[string]any{"key": "dedicated", "operator": "Equal", "value": "", "effect": "NoExecute"},
-		map[string]any{"key": "tenant.nebari.dev/group", "operator": "Equal", "value": "a", "effect": "NoSchedule"},
-	}
-
-	wantOperands := append([]any{gpuDefault}, extra...)
-	if got := v["daemonsets"].(map[string]any)["tolerations"]; !reflect.DeepEqual(got, wantOperands) {
-		t.Errorf("daemonsets.tolerations = %v, want %v", got, wantOperands)
-	}
-
-	wantWorker := append([]any{
-		map[string]any{"key": "node-role.kubernetes.io/control-plane", "operator": "Equal", "value": "", "effect": "NoSchedule"},
-		gpuDefault,
-	}, extra...)
-	got := v["node-feature-discovery"].(map[string]any)["worker"].(map[string]any)["tolerations"]
-	if !reflect.DeepEqual(got, wantWorker) {
-		t.Errorf("node-feature-discovery.worker.tolerations = %v, want %v", got, wantWorker)
-	}
-}
-
-func TestGPUOperatorHelmValuesNilConfig(t *testing.T) {
-	v := gpuOperatorHelmValues(nil)
-	if _, ok := v["daemonsets"]; ok {
-		t.Errorf("nil config should leave daemonsets unset, got %v", v["daemonsets"])
 	}
 }

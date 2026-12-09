@@ -200,3 +200,16 @@ type Provider interface {
 	// without importing provider packages or switching on provider names.
 	InfraSettings(clusterConfig *config.ClusterConfig) InfraSettings
 }
+
+// AddonValuesProvider is an optional capability of a cluster provider that
+// needs add-ons on the clusters it creates (a load balancer controller, an
+// autoscaler, StorageClasses). AddonValues returns what the provider knows
+// about the cluster, as a value that marshals to JSON. NIC puts it on the
+// nebari-addons Application as the chart's `infra` value without reading it:
+// only the provider and the chart's templates know its fields.
+//
+// It runs after Deploy, so it can use the outputs of the infrastructure, which
+// is what InfraSettings cannot do.
+type AddonValuesProvider interface {
+	AddonValues(ctx context.Context, projectName string, clusterConfig *config.ClusterConfig) (any, error)
+}
