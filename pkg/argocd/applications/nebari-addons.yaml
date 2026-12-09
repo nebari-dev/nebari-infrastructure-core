@@ -1,0 +1,39 @@
+# Installs the add-ons a cluster created by NIC needs (a load balancer
+# controller, an autoscaler, StorageClasses), from the nebari-addons chart in
+# this repository. NIC applies this Application at every deploy and fills in
+# helm.valuesObject.infra with what the cluster provider knows about the
+# cluster. That value decides which add-ons are installed.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nebari-addons
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/nebari-dev/nebari-infrastructure-core
+    path: charts/nebari-addons
+    # Hardcoded to the branch this work is on for now. It has to become the
+    # version of the nic binary, since the chart is released with it.
+    targetRevision: scope-nic-to-cluster
+    helm:
+      valuesObject:
+        infra: {}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      # An add-on that is turned off loses its Application. What the add-on
+      # installed keeps running.
+      prune: true
+      selfHeal: true
+    # The add-on Applications have no hooks and no sync waves, so a resource
+    # that fails to apply fails the sync, and the retry applies it again once
+    # what it needs is there (#450).
+    retry:
+      limit: -1
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m

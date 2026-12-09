@@ -1,0 +1,235 @@
+package argocd
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+func TestClusterValuesAnnotations(t *testing.T) {
+	tests := []struct {
+		name   string
+		values ClusterValues
+		want   map[string]string
+	}{
+		{
+			name:   "defaults",
+			values: ClusterValues{Domain: "nebari.example.com"},
+			want: map[string]string{
+				"nebari.dev/domain":                    "nebari.example.com",
+				"nebari.dev/https-port":                "443",
+				"nebari.dev/gateway-host-ports":        "false",
+				"nebari.dev/load-balancer-annotations": "{}",
+				"nebari.dev/storage-class":             "",
+			},
+		},
+		{
+			name: "everything set",
+			values: ClusterValues{
+				Domain:                  "nebari.example.com",
+				HTTPSPort:               8443,
+				GatewayHostPorts:        true,
+				LoadBalancerAnnotations: map[string]string{"a": "b"},
+				StorageClass:            "gp3",
+			},
+			want: map[string]string{
+				"nebari.dev/domain":                    "nebari.example.com",
+				"nebari.dev/https-port":                "8443",
+				"nebari.dev/gateway-host-ports":        "true",
+				"nebari.dev/load-balancer-annotations": `{"a":"b"}`,
+				"nebari.dev/storage-class":             "gp3",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.values.annotations()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("annotations mismatch\n got: %v\nwant: %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriteClusterSecret(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing *corev1.Secret
+		// wantKept are a label and an annotation NIC does not own.
+		wantKept bool
+	}{
+		{name: "creates the secret"},
+		{
+			name: "updates the secret and keeps what it does not own",
+			existing: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name:        "in-cluster",
+				Namespace:   "argocd",
+				Labels:      map[string]string{"team": "platform", "nebari.dev/repository": "true"},
+				Annotations: map[string]string{"nebari.dev/domain": "old.example.com", "nebari.dev/repository-url": "https://example.com/repo"},
+			}},
+			wantKept: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fake.NewClientset()
+			if tt.existing != nil {
+				client = fake.NewClientset(tt.existing)
+			}
+			if err := WriteClusterSecret(context.Background(), client, "argocd", ClusterValues{Domain: "new.example.com", StorageClass: "gp3"}); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			got, err := client.CoreV1().Secrets("argocd").Get(context.Background(), "in-cluster", metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get secret: %v", err)
+			}
+			if got.Labels["argocd.argoproj.io/secret-type"] != "cluster" || got.Labels["nebari.dev/cluster"] != "true" {
+				t.Errorf("labels = %v", got.Labels)
+			}
+			if got.Annotations["nebari.dev/domain"] != "new.example.com" || got.Annotations["nebari.dev/storage-class"] != "gp3" {
+				t.Errorf("annotations = %v", got.Annotations)
+			}
+			if string(got.Data["server"]) != "https://kubernetes.default.svc" || string(got.Data["name"]) != "in-cluster" {
+				t.Errorf("data = %v", got.Data)
+			}
+			if tt.wantKept {
+				if got.Labels["team"] != "platform" || got.Labels["nebari.dev/repository"] != "true" {
+					t.Errorf("labels NIC does not own were lost: %v", got.Labels)
+				}
+				if got.Annotations["nebari.dev/repository-url"] != "https://example.com/repo" {
+					t.Errorf("annotations NIC does not own were lost: %v", got.Annotations)
+				}
+			}
+		})
+	}
+}
+
+func newFakeApplicationClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	scheme := runtime.NewScheme()
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme,
+		map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList"}, objs...)
+}
+
+func TestAddonsApplication(t *testing.T) {
+	type infra struct {
+		Provider string `json:"provider"`
+		VPCID    string `json:"vpcId,omitempty"`
+		Enabled  bool   `json:"clusterAutoscaler"`
+	}
+
+	app, err := addonsApplication(infra{Provider: "aws", VPCID: "vpc-1", Enabled: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if app.GetKind() != "Application" || app.GetName() != AddonsApplicationName || app.GetNamespace() != "argocd" {
+		t.Errorf("got %s %s/%s", app.GetKind(), app.GetNamespace(), app.GetName())
+	}
+	gotInfra, _, _ := unstructured.NestedMap(app.Object, "spec", "source", "helm", "valuesObject", "infra")
+	wantInfra := map[string]any{"provider": "aws", "vpcId": "vpc-1", "clusterAutoscaler": true}
+	if !reflect.DeepEqual(gotInfra, wantInfra) {
+		t.Errorf("infra = %v, want %v", gotInfra, wantInfra)
+	}
+	if path, _, _ := unstructured.NestedString(app.Object, "spec", "source", "path"); path != "charts/nebari-addons" {
+		t.Errorf("path = %q", path)
+	}
+	if prune, _, _ := unstructured.NestedBool(app.Object, "spec", "syncPolicy", "automated", "prune"); !prune {
+		t.Error("the add-ons Application must prune, so a disabled add-on loses its Application")
+	}
+	if limit, _, _ := unstructured.NestedInt64(app.Object, "spec", "syncPolicy", "retry", "limit"); limit != -1 {
+		t.Errorf("retry limit = %d, want -1", limit)
+	}
+
+	if _, err := addonsApplication("not an object"); err == nil {
+		t.Error("expected an error for infra values that are not an object")
+	}
+}
+
+func TestNebariRootApplication(t *testing.T) {
+	tests := []struct {
+		name       string
+		values     map[string]any
+		wantValues map[string]any
+	}{
+		{name: "without values the manifest is used as it is"},
+		{
+			name:       "values become the Application's Helm values",
+			values:     map[string]any{"nebari": map[string]any{"a": "b"}},
+			wantValues: map[string]any{"nebari": map[string]any{"a": "b"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app, err := nebariRootApplication(tt.values)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if app.GetName() != "nebari-root" || app.GetNamespace() != "argocd" {
+				t.Errorf("got %s/%s", app.GetNamespace(), app.GetName())
+			}
+			params, _, _ := unstructured.NestedSlice(app.Object, "spec", "source", "helm", "parameters")
+			wantParams := []any{map[string]any{"name": "charts.revision", "value": "$ARGOCD_APP_SOURCE_TARGET_REVISION"}}
+			if !reflect.DeepEqual(params, wantParams) {
+				t.Errorf("parameters = %v, want %v", params, wantParams)
+			}
+			gotValues, found, _ := unstructured.NestedMap(app.Object, "spec", "source", "helm", "valuesObject")
+			if found != (tt.wantValues != nil) || (found && !reflect.DeepEqual(gotValues, tt.wantValues)) {
+				t.Errorf("valuesObject = %v (found %v), want %v", gotValues, found, tt.wantValues)
+			}
+			if prune, _, _ := unstructured.NestedBool(app.Object, "spec", "syncPolicy", "automated", "prune"); prune {
+				t.Error("nebari-root must not prune")
+			}
+		})
+	}
+}
+
+func TestEnsureNebariRoot(t *testing.T) {
+	existing := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Application",
+		"metadata":   map[string]any{"name": "nebari-root", "namespace": "argocd"},
+		"spec":       map[string]any{"source": map[string]any{"targetRevision": "v0.14.0"}},
+	}}
+
+	tests := []struct {
+		name         string
+		existing     *unstructured.Unstructured
+		wantCreated  bool
+		wantRevision string
+	}{
+		{name: "creates it when missing", wantCreated: true, wantRevision: "main"},
+		{name: "never changes an existing one", existing: existing, wantCreated: false, wantRevision: "v0.14.0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newFakeApplicationClient()
+			if tt.existing != nil {
+				client = newFakeApplicationClient(tt.existing.DeepCopy())
+			}
+			created, err := EnsureNebariRoot(context.Background(), client, map[string]any{"nebari": map[string]any{"a": "b"}})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if created != tt.wantCreated {
+				t.Errorf("created = %v, want %v", created, tt.wantCreated)
+			}
+			got, err := client.Resource(ApplicationGVR).Namespace("argocd").Get(context.Background(), "nebari-root", metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get application: %v", err)
+			}
+			if rev, _, _ := unstructured.NestedString(got.Object, "spec", "source", "targetRevision"); rev != tt.wantRevision {
+				t.Errorf("targetRevision = %q, want %q", rev, tt.wantRevision)
+			}
+		})
+	}
+}
