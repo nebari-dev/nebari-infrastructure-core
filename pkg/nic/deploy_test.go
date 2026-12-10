@@ -204,6 +204,9 @@ func TestNebariRootValues(t *testing.T) {
 		cfg      *config.NebariConfig
 		trustPEM string
 		want     map[string]any
+		// wantIssuer is the issuer the operator is told to use, when it is not
+		// the chart's default.
+		wantIssuer string
 	}{
 		{
 			name: "self-signed needs no certificate values",
@@ -228,6 +231,7 @@ func TestNebariRootValues(t *testing.T) {
 					"acme": map[string]any{"email": "admin@example.com", "server": "https://acme-staging-v02.api.letsencrypt.org/directory"},
 				},
 			},
+			wantIssuer: "letsencrypt-issuer",
 		},
 		{
 			name: "let's encrypt without a server keeps the chart's default",
@@ -239,6 +243,7 @@ func TestNebariRootValues(t *testing.T) {
 				"nebari-landing": redis,
 				"certificate":    map[string]any{"type": "letsencrypt", "acme": map[string]any{"email": "admin@example.com"}},
 			},
+			wantIssuer: "letsencrypt-issuer",
 		},
 		{
 			name: "an existing secret in another namespace",
@@ -253,6 +258,7 @@ func TestNebariRootValues(t *testing.T) {
 					"existingSecret": map[string]any{"name": "wildcard", "namespace": "certs"},
 				},
 			},
+			wantIssuer: "selfsigned-issuer",
 		},
 		{
 			name:     "a trust bundle",
@@ -268,6 +274,11 @@ func TestNebariRootValues(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := nebariRootValues(tt.cfg, tt.trustPEM, "pw")
 			want := map[string]any{"nebari": tt.want}
+			if tt.wantIssuer != "" {
+				want["nebari-controllers"] = map[string]any{"nebari-operator": map[string]any{"manager": map[string]any{
+					"envOverrides": map[string]any{"TLS_CLUSTER_ISSUER_NAME": tt.wantIssuer},
+				}}}
+			}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("values mismatch\n got: %v\nwant: %v", got, want)
 			}

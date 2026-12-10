@@ -485,6 +485,11 @@ func nebariRootValues(cfg *config.NebariConfig, trustPEM, redisPassword string) 
 		},
 	}
 
+	// The operator issues a certificate for each app it exposes, and has to use
+	// the issuer that matches the certificate type. The operator is in the
+	// nebari-controllers chart, so the type has to be set in two charts. The
+	// charts should take it from one place.
+	operatorIssuer := ""
 	if cert := cfg.Certificate; cert != nil {
 		switch cert.Type {
 		case config.CertificateTypeLetsEncrypt:
@@ -497,12 +502,14 @@ func nebariRootValues(cfg *config.NebariConfig, trustPEM, redisPassword string) 
 				certificate["acme"] = acme
 			}
 			nebari["certificate"] = certificate
+			operatorIssuer = "letsencrypt-issuer"
 		case config.CertificateTypeExisting:
 			name, namespace := cert.GatewaySecretRef()
 			nebari["certificate"] = map[string]any{
 				"type":           config.CertificateTypeExisting,
 				"existingSecret": map[string]any{"name": name, "namespace": namespace},
 			}
+			operatorIssuer = "selfsigned-issuer"
 		}
 	}
 
@@ -510,7 +517,17 @@ func nebariRootValues(cfg *config.NebariConfig, trustPEM, redisPassword string) 
 		nebari["trust"] = map[string]any{"extraCAs": trustPEM}
 	}
 
-	return map[string]any{"nebari": nebari}
+	values := map[string]any{"nebari": nebari}
+	if operatorIssuer != "" {
+		values["nebari-controllers"] = map[string]any{
+			"nebari-operator": map[string]any{
+				"manager": map[string]any{
+					"envOverrides": map[string]any{"TLS_CLUSTER_ISSUER_NAME": operatorIssuer},
+				},
+			},
+		}
+	}
+	return values
 }
 
 // argoCDRepository returns the cluster's repository for Argo CD to read, or
