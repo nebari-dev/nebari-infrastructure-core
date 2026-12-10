@@ -272,7 +272,7 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 			// From here Argo CD installs the add-ons and Nebari. NIC only tells
 			// it about the cluster and creates the two Applications.
 			status.Progress(ctx, "Creating the add-ons and Nebari Applications")
-			if err := c.bootstrapArgoCD(ctx, cfg, clusterProvider, infraSettings, trustPEM); err != nil {
+			if err := c.bootstrapArgoCD(ctx, cfg, clusterProvider, infraSettings, repoSource, trustPEM); err != nil {
 				span.RecordError(err)
 				status.Send(ctx, status.NewUpdate(status.LevelError, "Failed to create the add-ons and Nebari Applications").
 					WithMetadata("error", err.Error()))
@@ -513,10 +513,22 @@ func nebariRootValues(cfg *config.NebariConfig, trustPEM, redisPassword string) 
 	return map[string]any{"nebari": nebari}
 }
 
+// argoCDRepository returns the cluster's repository for Argo CD to read, or
+// nil when there is none to wire in. Only a remote repository is wired in for
+// now: a local one is a directory NIC no longer puts a first commit in, and
+// Argo CD cannot sync from a repository without one.
+func argoCDRepository(src repository.Source) *argocd.Repository {
+	remote, ok := src.(repository.RemoteSource)
+	if !ok {
+		return nil
+	}
+	return &argocd.Repository{URL: remote.RepoURL(), Revision: remote.GetBranch(), Path: remote.RepoPath()}
+}
+
 // bootstrapArgoCD tells a freshly installed Argo CD what to install: the
 // cluster's values go on the cluster Secret, the add-ons Application is
 // applied, and the Nebari Application is created if the cluster has none.
-func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider, infraSettings cluster.InfraSettings, trustPEM string) error {
+func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider, infraSettings cluster.InfraSettings, repoSource repository.Source, trustPEM string) error {
 	tracer := otel.Tracer("nebari-infrastructure-core")
 	ctx, span := tracer.Start(ctx, "nic.bootstrapArgoCD")
 	defer span.End()
@@ -550,6 +562,7 @@ func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, 
 			GatewayHostPorts:        infraSettings.GatewayHostAddress != "",
 			LoadBalancerAnnotations: infraSettings.LoadBalancerAnnotations,
 			StorageClass:            infraSettings.StorageClass,
+			Repository:              argoCDRepository(repoSource),
 		},
 		AddonsInfra:  infra,
 		NebariValues: nebariRootValues(cfg, trustPEM, redisPassword),

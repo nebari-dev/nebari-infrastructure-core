@@ -5,6 +5,7 @@ import (
 	_ "embed" // for the Application manifests
 	"encoding/json"
 	"fmt"
+	"path"
 	"strconv"
 
 	"go.opentelemetry.io/otel"
@@ -44,9 +45,30 @@ const (
 	gatewayHostPortsAnnotaton = "nebari.dev/gateway-host-ports"
 	loadBalancerAnnotation    = "nebari.dev/load-balancer-annotations"
 	storageClassAnnotation    = "nebari.dev/storage-class"
+	// Set only when the cluster has a repository. They make the nebari-argocd
+	// chart create the Application that syncs the repository's apps directory.
+	repositoryLabel              = "nebari.dev/repository"
+	repositoryURLAnnotation      = "nebari.dev/repository-url"
+	repositoryRevisionAnnotation = "nebari.dev/repository-revision"
+	repositoryPathAnnotation     = "nebari.dev/repository-path"
+
+	// addonsValuesFile is the file in the cluster's repository with the user's
+	// values for the add-ons, relative to the cluster's directory in it.
+	addonsValuesFile = "values/addons.yaml"
 
 	labelTrue = "true"
 )
+
+// Repository is the user's repository for a cluster. NIC never writes to it.
+// Argo CD reads the user's own Applications and their values for the add-ons
+// from it.
+type Repository struct {
+	URL string
+	// Revision is the branch Argo CD follows.
+	Revision string
+	// Path is the cluster's directory in the repository. Empty is the root.
+	Path string
+}
 
 // ClusterValues is what Nebari needs to know about the cluster it runs on.
 type ClusterValues struct {
@@ -61,6 +83,8 @@ type ClusterValues struct {
 	LoadBalancerAnnotations map[string]string
 	// StorageClass is the class for Nebari's volumes. Empty uses the default.
 	StorageClass string
+	// Repository is the cluster's repository, or nil when it has none.
+	Repository *Repository
 }
 
 // annotations returns v as the annotations of the cluster Secret.
@@ -77,13 +101,19 @@ func (v ClusterValues) annotations() (map[string]string, error) {
 	if httpsPort == 0 {
 		httpsPort = 443
 	}
-	return map[string]string{
+	annotations := map[string]string{
 		domainAnnotation:          v.Domain,
 		httpsPortAnnotation:       strconv.Itoa(httpsPort),
 		gatewayHostPortsAnnotaton: strconv.FormatBool(v.GatewayHostPorts),
 		loadBalancerAnnotation:    string(lbJSON),
 		storageClassAnnotation:    v.StorageClass,
-	}, nil
+	}
+	if v.Repository != nil {
+		annotations[repositoryURLAnnotation] = v.Repository.URL
+		annotations[repositoryRevisionAnnotation] = v.Repository.Revision
+		annotations[repositoryPathAnnotation] = v.Repository.Path
+	}
+	return annotations, nil
 }
 
 // WriteClusterSecret creates or updates Argo CD's Secret for the cluster it
@@ -102,6 +132,9 @@ func WriteClusterSecret(ctx context.Context, client kubernetes.Interface, namesp
 	labels := map[string]string{
 		clusterSecretTypeLabel: "cluster",
 		nebariClusterLabel:     labelTrue,
+	}
+	if values.Repository != nil {
+		labels[repositoryLabel] = labelTrue
 	}
 	data := map[string][]byte{
 		"name":   []byte(clusterSecretName),
@@ -136,6 +169,12 @@ func WriteClusterSecret(ctx context.Context, client kubernetes.Interface, namesp
 		}
 		if existing.Annotations == nil {
 			existing.Annotations = map[string]string{}
+		}
+		// The repository's label and annotations are NIC's too, so they go
+		// when the cluster no longer has a repository.
+		delete(existing.Labels, repositoryLabel)
+		for _, k := range []string{repositoryURLAnnotation, repositoryRevisionAnnotation, repositoryPathAnnotation} {
+			delete(existing.Annotations, k)
 		}
 		for k, v := range labels {
 			existing.Labels[k] = v
@@ -191,7 +230,13 @@ func toJSONObject(v any) (map[string]any, error) {
 // addonsApplication returns the nebari-addons Application with infra as the
 // chart's `infra` value. infra is what the cluster provider knows about the
 // cluster.
-func addonsApplication(infra any) (*unstructured.Unstructured, error) {
+//
+// With a repository, the Application gets it as a second source and reads the
+// user's values for the add-ons from it. A missing file is ignored, so the
+// add-ons install with NIC's values until the user adds one. The repository's
+// branch has to exist: Argo CD cannot sync an Application with a source it
+// cannot resolve.
+func addonsApplication(infra any, repo *Repository) (*unstructured.Unstructured, error) {
 	app, err := decodeApplication(addonsApplicationManifest)
 	if err != nil {
 		return nil, err
@@ -203,17 +248,42 @@ func addonsApplication(infra any) (*unstructured.Unstructured, error) {
 	if err := unstructured.SetNestedMap(app.Object, infraObject, "spec", "source", "helm", "valuesObject", "infra"); err != nil {
 		return nil, fmt.Errorf("set the add-ons' infra values: %w", err)
 	}
+	if repo == nil {
+		return app, nil
+	}
+
+	chart, _, err := unstructured.NestedMap(app.Object, "spec", "source")
+	if err != nil {
+		return nil, fmt.Errorf("read the add-ons' chart source: %w", err)
+	}
+	valuesFile := "$values/" + path.Join(repo.Path, addonsValuesFile)
+	if err := unstructured.SetNestedField(chart, true, "helm", "ignoreMissingValueFiles"); err != nil {
+		return nil, fmt.Errorf("set the add-ons' values file: %w", err)
+	}
+	if err := unstructured.SetNestedSlice(chart, []any{valuesFile}, "helm", "valueFiles"); err != nil {
+		return nil, fmt.Errorf("set the add-ons' values file: %w", err)
+	}
+	values := map[string]any{
+		"repoURL":        repo.URL,
+		"targetRevision": repo.Revision,
+		"ref":            "values",
+	}
+	unstructured.RemoveNestedField(app.Object, "spec", "source")
+	if err := unstructured.SetNestedSlice(app.Object, []any{chart, values}, "spec", "sources"); err != nil {
+		return nil, fmt.Errorf("set the add-ons' sources: %w", err)
+	}
 	return app, nil
 }
 
 // ApplyAddons creates or updates the nebari-addons Application. It runs at
 // every deploy, so the add-ons follow the nic binary and the infrastructure.
-func ApplyAddons(ctx context.Context, client dynamic.Interface, infra any) error {
+// repo is the cluster's repository, or nil when it has none.
+func ApplyAddons(ctx context.Context, client dynamic.Interface, infra any, repo *Repository) error {
 	tracer := otel.Tracer("nebari-infrastructure-core")
 	ctx, span := tracer.Start(ctx, "argocd.ApplyAddons")
 	defer span.End()
 
-	app, err := addonsApplication(infra)
+	app, err := addonsApplication(infra, repo)
 	if err != nil {
 		span.RecordError(err)
 		return err
@@ -324,7 +394,7 @@ func Bootstrap(ctx context.Context, kubeconfigBytes []byte, params BootstrapPara
 		span.RecordError(err)
 		return false, err
 	}
-	if err := ApplyAddons(ctx, dynamicClient, params.AddonsInfra); err != nil {
+	if err := ApplyAddons(ctx, dynamicClient, params.AddonsInfra, params.Cluster.Repository); err != nil {
 		span.RecordError(err)
 		return false, err
 	}

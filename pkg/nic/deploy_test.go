@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/argocd"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/repository"
 )
 
 func TestGenerateSecurePassword(t *testing.T) {
@@ -268,6 +270,30 @@ func TestNebariRootValues(t *testing.T) {
 			want := map[string]any{"nebari": tt.want}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("values mismatch\n got: %v\nwant: %v", got, want)
+			}
+		})
+	}
+}
+
+func TestArgoCDRepository(t *testing.T) {
+	tests := []struct {
+		name string
+		src  repository.Source
+		want *argocd.Repository
+	}{
+		{name: "no repository", src: nil, want: nil},
+		{name: "a local repository is not wired in", src: repository.LocalSource{Dir: "/tmp/gitops", Branch: "main"}, want: nil},
+		{
+			name: "a remote repository",
+			src:  repository.RemoteSource{URL: "git@example.com:org/repo.git", Branch: "main", Path: "clusters/prod"},
+			want: &argocd.Repository{URL: "git@example.com:org/repo.git", Revision: "main", Path: "clusters/prod"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := argoCDRepository(tt.src)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
 	}
