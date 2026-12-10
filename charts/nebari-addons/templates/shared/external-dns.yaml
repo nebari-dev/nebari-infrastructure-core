@@ -1,0 +1,51 @@
+{{- /*
+Creates the DNS records for the hostnames Nebari serves, in the zone the
+cluster's domain belongs to. It reads the hostnames from the HTTPRoutes on the
+gateway, and the address from the gateway itself.
+
+It only creates and updates records. It does not delete them, and it only
+touches records it created: each one has a TXT record next to it with the
+cluster's name as owner.
+
+With Cloudflare, the API token is read from the Secret external-dns-cloudflare,
+key api-token, in the external-dns namespace. This chart does not create that
+Secret.
+
+The namespace is created here because the Application does not use
+CreateNamespace, which would make its sync more than one step.
+*/ -}}
+{{- $infra := .Values.infra }}
+{{- $dns := $infra.dns | default dict }}
+{{- if include "nebari-addons.enabled" (dict "root" $ "name" "external-dns" "default" $dns.provider) }}
+{{- $user := index .Values "external-dns" }}
+{{- $provider := dig "provider" "name" ($dns.provider | default "") $user }}
+{{- $values := dict
+      "sources" (list "gateway-httproute")
+      "policy" "upsert-only"
+      "registry" "txt"
+}}
+{{- with $provider }}{{ $_ := set $values "provider" (dict "name" .) }}{{ end }}
+{{- with $dns.zone }}{{ $_ := set $values "domainFilters" (list .) }}{{ end }}
+{{- with $infra.clusterName }}{{ $_ := set $values "txtOwnerId" . }}{{ end }}
+{{- if eq $provider "cloudflare" }}
+{{- $_ := set $values "env" (list (dict "name" "CF_API_TOKEN" "valueFrom" (dict "secretKeyRef" (dict "name" "external-dns-cloudflare" "key" "api-token")))) }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: external-dns
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+---
+{{ include "nebari-addons.application" (dict
+      "root" $
+      "name" "external-dns"
+      "reason" "infra.dns.provider is set"
+      "namespace" "external-dns"
+      "repoURL" "https://kubernetes-sigs.github.io/external-dns/"
+      "chart" "external-dns"
+      "version" "1.24.0"
+      "values" $values
+      "required" (dict "provider" "dns.provider" "domainFilters" "dns.zone" "txtOwnerId" "clusterName")
+) }}
+{{- end }}

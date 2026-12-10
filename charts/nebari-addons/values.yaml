@@ -14,6 +14,9 @@ infra: {}
 #    type: gp3
 #  efs:
 #    id: fs-0123456789abcdef0
+#  dns:
+#    provider: cloudflare
+#    zone: example.com
 #  gpu:
 #    enabled: true
 #    # Tolerations for the taints the GPU node groups add to NIC's own.
@@ -35,6 +38,7 @@ destination:
 aws-load-balancer-controller: {}
 cluster-autoscaler: {}
 gpu-operator: {}
+external-dns: {}
 
 # The StorageClasses have no upstream chart. Their sections take:
 #   enabled     as above.

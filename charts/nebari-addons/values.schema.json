@@ -76,6 +76,9 @@
     },
     "efs-storage-class": {
       "$ref": "#/definitions/storageClass"
+    },
+    "external-dns": {
+      "$ref": "#/definitions/addon"
     }
   }
 }
