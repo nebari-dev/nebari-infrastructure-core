@@ -29,8 +29,9 @@ destination:
 #                 infrastructure says. Left out, the infrastructure decides.
 #   chartVersion  a version of the upstream chart other than the tested one.
 #   anything else is a value of the upstream chart and wins over what NIC sets.
-# Removing an add-on removes its Application and leaves what it installed
-# running.
+# Turning an add-on off removes its Application and what it installed. The
+# load balancer controller is the exception: it keeps running, because removing
+# it while load balancers exist would orphan them.
 aws-load-balancer-controller: {}
 cluster-autoscaler: {}
 gpu-operator: {}
@@ -40,5 +41,7 @@ gpu-operator: {}
 #   name        the name of the class.
 #   parameters  parameters of the class, which win over what NIC sets.
 #   default     for the EBS class, whether it is the cluster's default class.
+# Turning a class off stops managing it and leaves it in the cluster, since
+# volumes refer to it.
 ebs-storage-class: {}
 efs-storage-class: {}

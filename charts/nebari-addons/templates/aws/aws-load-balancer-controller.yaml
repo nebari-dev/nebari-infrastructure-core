@@ -7,6 +7,10 @@ and the namespace cannot change.
 The Gateway API controllers of the load balancer controller stay off: Envoy
 Gateway is Nebari's Gateway API implementation (#383).
 
+Turning this add-on off removes its Application and leaves the controller
+running. Removing the controller while load balancers exist would orphan them,
+and the Services that own them would hang on its finalizer.
+
 The upstream chart generates a new webhook certificate every time it is
 rendered, and Argo CD renders it on every sync. The certificate and the CA
 bundle of the two webhook configurations are therefore ignored after they are
@@ -32,6 +36,7 @@ first created, or every sync would replace them.
       "version" "3.4.3"
       "values" $values
       "required" (dict "clusterName" "clusterName" "region" "region" "vpcId" "vpcId")
+      "keepOnRemoval" true
       "ignoreDifferences" (list
         (dict "kind" "Secret" "name" "aws-load-balancer-tls" "namespace" "kube-system" "jsonPointers" (list "/data"))
         (dict "group" "admissionregistration.k8s.io" "kind" "MutatingWebhookConfiguration" "name" "aws-load-balancer-webhook" "jqPathExpressions" $webhookCA)

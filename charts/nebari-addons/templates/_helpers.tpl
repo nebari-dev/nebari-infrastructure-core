@@ -20,8 +20,12 @@ after that merge, by the infrastructure or by the user.
 
 It has no hooks, no sync waves and no CreateNamespace option, so its sync is a
 single step: a resource that fails to apply fails the sync, and the retry
-policy applies it again. It has no finalizer either, so removing the
-Application leaves what it installed running.
+policy applies it again.
+
+`keepOnRemoval` decides what happens to what the add-on installed when the
+add-on is turned off and its Application is removed. By default it is removed
+too. With `keepOnRemoval` it keeps running, for add-ons that are not safe to
+take away from a running cluster.
 */ -}}
 {{- define "nebari-addons.application" -}}
 {{- $root := .root -}}
@@ -38,6 +42,11 @@ kind: Application
 metadata:
   name: {{ .name }}
   namespace: {{ $root.Release.Namespace }}
+  {{- if not .keepOnRemoval }}
+  finalizers:
+    # Removing this Application removes what it installed.
+    - resources-finalizer.argocd.argoproj.io
+  {{- end }}
   annotations:
     # Why this add-on is installed.
     nebari.dev/enabled-by: {{ ternary (printf "%s.enabled" .name) .reason (hasKey $user "enabled") | quote }}
