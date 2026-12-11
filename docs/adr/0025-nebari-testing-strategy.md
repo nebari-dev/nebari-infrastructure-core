@@ -1,4 +1,4 @@
-# ADR-0024: Testing Strategy for Nebari
+# ADR-0025: Testing Strategy for Nebari
 
 ## Status
 
