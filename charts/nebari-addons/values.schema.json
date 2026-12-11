@@ -79,6 +79,9 @@
     },
     "external-dns": {
       "$ref": "#/definitions/addon"
+    },
+    "argocd": {
+      "$ref": "#/definitions/addon"
     }
   }
 }

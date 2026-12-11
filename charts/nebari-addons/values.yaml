@@ -14,6 +14,9 @@ infra: {}
 #    type: gp3
 #  efs:
 #    id: fs-0123456789abcdef0
+#  argocd:
+#    chartVersion: 9.7.1
+#    values: {}
 #  dns:
 #    provider: cloudflare
 #    zone: example.com
@@ -39,6 +42,8 @@ aws-load-balancer-controller: {}
 cluster-autoscaler: {}
 gpu-operator: {}
 external-dns: {}
+# Argo CD itself. Turning it off leaves it running, at the version it has.
+argocd: {}
 
 # The StorageClasses have no upstream chart. Their sections take:
 #   enabled     as above.
