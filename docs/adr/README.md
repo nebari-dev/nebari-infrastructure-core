@@ -28,6 +28,7 @@ An ADR is a document that captures an important architectural decision made alon
 | [ADR-0017](0017-user-journey-tests-for-foundational-software.md) | User Journey (E2E) Tests for Foundational Software | Accepted | 2026-08-27 |
 | [ADR-0018](0018-local-gateway-host-ports.md) | Publish the Local Gateway on Host Ports Instead of MetalLB | Accepted | 2026-09-01 |
 | [ADR-0020](0020-nic-distribution-and-packaging.md) | nic Distribution and Packaging | Accepted | 2026-09-23 |
+| [ADR-0024](0024-nebari-testing-strategy.md) | Testing Strategy for Nebari | Proposed | 2026-12-11 |
 
 ## ADR Statuses
 
