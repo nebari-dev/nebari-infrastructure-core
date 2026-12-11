@@ -38,6 +38,7 @@ type TFVars struct {
 	PrivateClusterEnabled     bool                   `json:"private_cluster_enabled"`
 	AuthorizedIPRanges        []string               `json:"authorized_ip_ranges,omitempty"`
 	SKUTier                   string                 `json:"sku_tier"`
+	WorkloadIdentityEnabled   bool                   `json:"workload_identity_enabled"`
 	IdentityType              string                 `json:"identity_type"`
 	NodeGroups                map[string]TFNodeGroup `json:"node_groups"`
 	BackupContainerCreate     bool                   `json:"backup_container_create"`
@@ -98,18 +99,19 @@ const managedByValue = "nic"
 //  3. Inject NIC-required tags for tag-based discovery.
 func (c *Config) toTFVars(projectName string, backup *cluster.BackupBucketSpec) TFVars {
 	vars := TFVars{
-		ProjectName:           projectName,
-		Location:              c.Region,
-		Tags:                  mergeTags(c.Tags, projectName),
-		CreateResourceGroup:   c.CreateResourceGroup == nil && c.ResourceGroupName == "" || (c.CreateResourceGroup != nil && *c.CreateResourceGroup),
-		CreateVNet:            c.Network == nil || c.Network.ExistingVNetID == "",
-		NetworkPlugin:         "azure",
-		NetworkPluginMode:     "overlay",
-		PrivateClusterEnabled: c.PrivateClusterEnabled,
-		AuthorizedIPRanges:    c.AuthorizedIPRanges,
-		SKUTier:               defaultIfEmpty(c.SKUTier, "Free"),
-		IdentityType:          "UserAssigned",
-		NodeGroups:            convertNodeGroups(c.NodeGroups),
+		ProjectName:             projectName,
+		Location:                c.Region,
+		Tags:                    mergeTags(c.Tags, projectName),
+		CreateResourceGroup:     c.CreateResourceGroup == nil && c.ResourceGroupName == "" || (c.CreateResourceGroup != nil && *c.CreateResourceGroup),
+		CreateVNet:              c.Network == nil || c.Network.ExistingVNetID == "",
+		NetworkPlugin:           "azure",
+		NetworkPluginMode:       "overlay",
+		PrivateClusterEnabled:   c.PrivateClusterEnabled,
+		AuthorizedIPRanges:      c.AuthorizedIPRanges,
+		SKUTier:                 defaultIfEmpty(c.SKUTier, "Free"),
+		WorkloadIdentityEnabled: c.WorkloadIdentityEnabled,
+		IdentityType:            "UserAssigned",
+		NodeGroups:              convertNodeGroups(c.NodeGroups),
 	}
 
 	if c.ResourceGroupName != "" {

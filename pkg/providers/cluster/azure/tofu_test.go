@@ -2,6 +2,7 @@ package azure
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
@@ -108,6 +109,24 @@ func TestToTFVarsDataPlane(t *testing.T) {
 			t.Errorf("expected network_data_plane to be omitted from JSON, got: %s", s)
 		}
 	})
+}
+
+func TestToTFVarsWorkloadIdentity(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		cfg := Config{
+			Region:                  "eastus",
+			NodeGroups:              map[string]NodeGroup{"s": {Mode: modeSystem}},
+			WorkloadIdentityEnabled: enabled,
+		}
+		b, err := json.Marshal(cfg.toTFVars("p", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf(`"workload_identity_enabled":%t`, enabled)
+		if s := string(b); !contains(s, want) {
+			t.Errorf("expected %s in JSON, got: %s", want, s)
+		}
+	}
 }
 
 func TestToTFVarsOmitsEmptyPointers(t *testing.T) {

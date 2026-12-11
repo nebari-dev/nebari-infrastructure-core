@@ -96,6 +96,11 @@ variable "sku_tier" {
   default = "Free"
 }
 
+variable "workload_identity_enabled" {
+  type    = bool
+  default = false
+}
+
 variable "identity_type" {
   type    = string
   default = "UserAssigned"
