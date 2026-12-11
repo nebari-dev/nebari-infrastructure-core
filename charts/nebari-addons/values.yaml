@@ -19,7 +19,8 @@ infra: {}
 #    values: {}
 #  dns:
 #    provider: cloudflare
-#    zone: example.com
+#    zoneName: example.com
+#    domain: nebari.example.com
 #  gpu:
 #    enabled: true
 #    # Tolerations for the taints the GPU node groups add to NIC's own.

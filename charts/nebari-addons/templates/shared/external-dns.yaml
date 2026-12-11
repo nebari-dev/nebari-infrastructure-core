@@ -1,15 +1,22 @@
 {{- /*
-Creates the DNS records for the hostnames Nebari serves, in the zone the
-cluster's domain belongs to. It reads the hostnames from the HTTPRoutes on the
+Creates the DNS records for the hostnames Nebari serves, and removes them when
+the hostnames go away. It reads the hostnames from the HTTPRoutes on the
 gateway, and the address from the gateway itself.
 
-It only creates and updates records. It does not delete them, and it only
-touches records it created: each one has a TXT record next to it with the
-cluster's name as owner.
+One filter decides where it works. It is a regular expression made of the
+zone's name and the cluster's domain. external-dns uses the same filter twice:
+to pick the zone, which the zone's name matches, and to pick the names it
+plans records for, which only names under the cluster's domain match. So it
+leaves the rest of the zone alone. It only changes records it created: each
+one has a TXT record next to it with the cluster's name as owner.
+
+The filter is passed as an argument because the upstream chart has no value
+for it. A plain domain filter with the cluster's domain does not work: it
+matches no zone, and external-dns then creates nothing.
 
 With Cloudflare, the API token is read from the Secret external-dns-cloudflare,
-key api-token, in the external-dns namespace. This chart does not create that
-Secret.
+key api-token, in the external-dns namespace. NIC creates that Secret. This
+chart does not.
 
 The namespace is created here because the Application does not use
 CreateNamespace, which would make its sync more than one step.
@@ -21,12 +28,19 @@ CreateNamespace, which would make its sync more than one step.
 {{- $provider := dig "provider" "name" ($dns.provider | default "") $user }}
 {{- $values := dict
       "sources" (list "gateway-httproute")
-      "policy" "upsert-only"
+      "policy" "sync"
       "registry" "txt"
+      "triggerLoopOnEvent" true
 }}
 {{- with $provider }}{{ $_ := set $values "provider" (dict "name" .) }}{{ end }}
-{{- with $dns.zone }}{{ $_ := set $values "domainFilters" (list .) }}{{ end }}
-{{- with $infra.clusterName }}{{ $_ := set $values "txtOwnerId" . }}{{ end }}
+{{- if and $dns.domain $dns.zoneName }}
+{{- $filter := printf "(^|\\.)%s$" (regexQuoteMeta $dns.domain) }}
+{{- if ne $dns.domain $dns.zoneName }}
+{{- $filter = printf "^%s$|%s" (regexQuoteMeta $dns.zoneName) $filter }}
+{{- end }}
+{{- $_ := set $values "extraArgs" (list (printf "--regex-domain-filter=%s" $filter)) }}
+{{- end }}
+{{- with ($infra.clusterName | default $dns.domain) }}{{ $_ := set $values "txtOwnerId" . }}{{ end }}
 {{- if eq $provider "cloudflare" }}
 {{- $_ := set $values "env" (list (dict "name" "CF_API_TOKEN" "valueFrom" (dict "secretKeyRef" (dict "name" "external-dns-cloudflare" "key" "api-token")))) }}
 {{- end }}
@@ -46,6 +60,6 @@ metadata:
       "chart" "external-dns"
       "version" "1.24.0"
       "values" $values
-      "required" (dict "provider" "dns.provider" "domainFilters" "dns.zone" "txtOwnerId" "clusterName")
+      "required" (dict "provider" "dns.provider" "extraArgs" "dns.domain and infra.dns.zoneName" "txtOwnerId" "clusterName")
 ) }}
 {{- end }}
