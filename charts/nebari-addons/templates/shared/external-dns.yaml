@@ -1,0 +1,73 @@
+{{- /*
+Creates two DNS records for the cluster, its domain and a wildcard under it,
+both pointing at the gateway's load balancer, and removes them when the gateway
+goes away. Every app's hostname resolves from the start, so nobody looking up a
+new app's hostname before its record exists gets a "does not exist" answer that
+resolvers then keep for the zone's negative cache time.
+
+It reads the two names from the external-dns.kubernetes.io/hostname
+annotation on the gateway's Service, which NIC adds to the load balancer
+annotations it hands to Nebari. Only Services with that annotation get records.
+
+One filter decides where it works. It is a regular expression made of the
+zone's name and the cluster's domain. external-dns uses the same filter twice:
+to pick the zone, which the zone's name matches, and to pick the names it
+plans records for, which only names under the cluster's domain match. So it
+leaves the rest of the zone alone. It only changes records it created: each
+one has a TXT record next to it with the cluster's name as owner.
+
+The filter is passed as an argument because the upstream chart has no value
+for it. A plain domain filter with the cluster's domain does not work: it
+matches no zone, and external-dns then creates nothing.
+
+With Cloudflare, the API token is read from the Secret external-dns-cloudflare,
+key api-token, in the external-dns namespace. NIC creates that Secret. This
+chart does not.
+
+The namespace is created here because the Application does not use
+CreateNamespace, which would make its sync more than one step.
+*/ -}}
+{{- $infra := .Values.infra }}
+{{- $dns := $infra.dns | default dict }}
+{{- if include "nebari-addons.enabled" (dict "root" $ "name" "external-dns" "default" $dns.provider) }}
+{{- $user := index .Values "external-dns" }}
+{{- $provider := dig "provider" "name" ($dns.provider | default "") $user }}
+{{- $values := dict
+      "sources" (list "service")
+      "policy" "sync"
+      "registry" "txt"
+      "triggerLoopOnEvent" true
+}}
+{{- with $provider }}{{ $_ := set $values "provider" (dict "name" .) }}{{ end }}
+{{- if and $dns.domain $dns.zoneName }}
+{{- $filter := printf "(^|\\.)%s$" (regexQuoteMeta $dns.domain) }}
+{{- if ne $dns.domain $dns.zoneName }}
+{{- $filter = printf "^%s$|%s" (regexQuoteMeta $dns.zoneName) $filter }}
+{{- end }}
+{{- /* Some DNS providers do not accept "*" inside a TXT record's name, which
+the ownership record of the wildcard would have. */ -}}
+{{- $_ := set $values "extraArgs" (list (printf "--regex-domain-filter=%s" $filter) "--txt-wildcard-replacement=wildcard") }}
+{{- end }}
+{{- with ($infra.clusterName | default $dns.domain) }}{{ $_ := set $values "txtOwnerId" . }}{{ end }}
+{{- if eq $provider "cloudflare" }}
+{{- $_ := set $values "env" (list (dict "name" "CF_API_TOKEN" "valueFrom" (dict "secretKeyRef" (dict "name" "external-dns-cloudflare" "key" "api-token")))) }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: external-dns
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+---
+{{ include "nebari-addons.application" (dict
+      "root" $
+      "name" "external-dns"
+      "reason" "infra.dns.provider is set"
+      "namespace" "external-dns"
+      "repoURL" "https://kubernetes-sigs.github.io/external-dns/"
+      "chart" "external-dns"
+      "version" "1.24.0"
+      "values" $values
+      "required" (dict "provider" "dns.provider" "extraArgs" "dns.domain and infra.dns.zoneName" "txtOwnerId" "clusterName")
+) }}
+{{- end }}

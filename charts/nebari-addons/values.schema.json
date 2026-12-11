@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "addon": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "chartVersion": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "storageClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "global": {
+      "type": "object"
+    },
+    "infra": {
+      "type": "object"
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "aws-load-balancer-controller": {
+      "$ref": "#/definitions/addon"
+    },
+    "cluster-autoscaler": {
+      "$ref": "#/definitions/addon"
+    },
+    "gpu-operator": {
+      "$ref": "#/definitions/addon"
+    },
+    "ebs-storage-class": {
+      "$ref": "#/definitions/storageClass"
+    },
+    "efs-storage-class": {
+      "$ref": "#/definitions/storageClass"
+    },
+    "external-dns": {
+      "$ref": "#/definitions/addon"
+    },
+    "argocd": {
+      "$ref": "#/definitions/addon"
+    }
+  }
+}

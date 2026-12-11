@@ -1,0 +1,36 @@
+{{- /*
+The StorageClass for EBS volumes, and the cluster's default class. The EBS CSI
+driver behind it is an EKS add-on that NIC creates with the cluster.
+
+A StorageClass cannot be changed once created, so a change to its parameters is
+applied by deleting it and creating it again. That does not affect the volumes
+that already exist. Argo CD never prunes it.
+*/ -}}
+{{- $infra := .Values.infra }}
+{{- if include "nebari-addons.enabled" (dict "root" $ "name" "ebs-storage-class" "default" (eq (toString $infra.provider) "aws")) }}
+{{- $ebs := $infra.ebs | default dict }}
+{{- $user := index .Values "ebs-storage-class" }}
+{{- $type := $ebs.type | default "gp3" }}
+{{- $parameters := dict "type" $type "encrypted" "true" }}
+{{- with $ebs.iops }}{{ $_ := set $parameters "iops" (toString .) }}{{ end }}
+{{- with $ebs.throughput }}{{ $_ := set $parameters "throughput" (toString .) }}{{ end }}
+{{- with $ebs.kmsKeyId }}{{ $_ := set $parameters "kmsKeyId" . }}{{ end }}
+{{- $default := true }}
+{{- if hasKey $ebs "default" }}{{ $default = $ebs.default }}{{ end }}
+{{- if hasKey $user "default" }}{{ $default = $user.default }}{{ end }}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ $user.name | default $ebs.storageClassName | default $type }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Replace=true,Force=true
+    {{- if $default }}
+    storageclass.kubernetes.io/is-default-class: "true"
+    {{- end }}
+provisioner: ebs.csi.aws.com
+parameters:
+  {{- mergeOverwrite $parameters ($user.parameters | default dict) | toYaml | nindent 2 }}
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+{{- end }}

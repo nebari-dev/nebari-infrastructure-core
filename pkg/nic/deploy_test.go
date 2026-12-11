@@ -2,12 +2,18 @@ package nic
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/goccy/go-yaml"
-
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/argocd"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/dns"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/repository"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/registry"
 )
 
 func TestGenerateSecurePassword(t *testing.T) {
@@ -87,104 +93,6 @@ func TestGenerateSecurePasswordError(t *testing.T) {
 	})
 }
 
-func TestCommittedConfig(t *testing.T) {
-	t.Run("rewrites path-based trust_bundle to resolved inline", func(t *testing.T) {
-		const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-		cfg := &config.NebariConfig{
-			TrustBundle: &config.TrustBundleConfig{Path: "/home/operator/org-ca.pem"},
-		}
-
-		committed := committedConfig(cfg, pem)
-
-		if committed.TrustBundle == nil {
-			t.Fatal("TrustBundle should be preserved as inline, got nil")
-		}
-		if committed.TrustBundle.Path != "" {
-			t.Errorf("machine-local path should be dropped, got %q", committed.TrustBundle.Path)
-		}
-		if committed.TrustBundle.Inline != pem {
-			t.Errorf("Inline = %q, want resolved PEM", committed.TrustBundle.Inline)
-		}
-		// Input must not be mutated.
-		if cfg.TrustBundle.Path != "/home/operator/org-ca.pem" || cfg.TrustBundle.Inline != "" {
-			t.Errorf("input cfg.TrustBundle mutated: %+v", cfg.TrustBundle)
-		}
-	})
-
-	t.Run("strips trust_bundle that resolved to empty", func(t *testing.T) {
-		cfg := &config.NebariConfig{
-			TrustBundle: &config.TrustBundleConfig{Path: "   "},
-		}
-
-		committed := committedConfig(cfg, "")
-
-		if committed.TrustBundle != nil {
-			t.Errorf("TrustBundle should be stripped when resolved PEM is empty, got %+v", committed.TrustBundle)
-		}
-	})
-
-	t.Run("leaves unset trust_bundle nil", func(t *testing.T) {
-		committed := committedConfig(&config.NebariConfig{}, "")
-
-		if committed.TrustBundle != nil {
-			t.Errorf("TrustBundle should stay nil, got %+v", committed.TrustBundle)
-		}
-	})
-
-	t.Run("auth env-var names are committed verbatim", func(t *testing.T) {
-		// Deliberate: the config references credentials only by environment
-		// variable name, never by value, so the auth block is safe to commit
-		// as-is and the committed record stays a single source of truth with
-		// the operator's config. This reverses the pre-repository-provider
-		// scrub, which recorded a false empty auth block (see ADR-0015).
-		cfg := &config.NebariConfig{
-			ProjectName: "test",
-			Repository: &config.RepositoryConfig{
-				Providers: map[string]any{
-					"existing": map[string]any{
-						"url":         "git@github.com:org/repo.git",
-						"auth":        map[string]any{"ssh": map[string]any{"env": "MY_SSH_KEY"}},
-						"argocd_auth": map[string]any{"token": map[string]any{"env": "ARGOCD_TOKEN"}},
-					},
-				},
-			},
-		}
-
-		out, err := yaml.Marshal(committedConfig(cfg, ""))
-		if err != nil {
-			t.Fatalf("marshal: %v", err)
-		}
-		s := string(out)
-
-		for _, want := range []string{"MY_SSH_KEY", "ARGOCD_TOKEN", "argocd_auth"} {
-			if !strings.Contains(s, want) {
-				t.Errorf("committed output should contain %q:\n%s", want, s)
-			}
-		}
-	})
-
-	t.Run("marshalled output excludes machine-local trust_bundle path", func(t *testing.T) {
-		const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-		cfg := &config.NebariConfig{
-			ProjectName: "test",
-			TrustBundle: &config.TrustBundleConfig{Path: "/home/operator/org-ca.pem"},
-		}
-
-		out, err := yaml.Marshal(committedConfig(cfg, pem))
-		if err != nil {
-			t.Fatalf("marshal: %v", err)
-		}
-		s := string(out)
-
-		if strings.Contains(s, "/home/operator/org-ca.pem") {
-			t.Errorf("committed output should not contain the local path:\n%s", s)
-		}
-		if !strings.Contains(s, "-----BEGIN CERTIFICATE-----") {
-			t.Errorf("committed output should contain the resolved inline PEM:\n%s", s)
-		}
-	})
-}
-
 func TestEnsurePlanOutSupported(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -232,5 +140,304 @@ func TestEnsurePlanOutSupported(t *testing.T) {
 				t.Errorf("error %q does not contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// namedProvider is a cluster provider with no add-ons.
+type namedProvider struct {
+	cluster.Provider
+	name string
+}
+
+func (p namedProvider) Name() string { return p.name }
+
+// addonProvider is a cluster provider that reports add-on values.
+type addonProvider struct {
+	namedProvider
+	values any
+	err    error
+}
+
+func (p addonProvider) AddonValues(context.Context, string, *config.ClusterConfig) (any, error) {
+	return p.values, p.err
+}
+
+func TestAddonValues(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name     string
+		provider cluster.Provider
+		want     any
+		wantErr  error
+	}{
+		{
+			name:     "a provider without add-ons only reports its name",
+			provider: namedProvider{name: "local"},
+			want:     map[string]any{"provider": "local"},
+		},
+		{
+			name:     "a provider with add-ons reports its own values",
+			provider: addonProvider{namedProvider: namedProvider{name: "aws"}, values: map[string]any{"provider": "aws", "vpcId": "vpc-1"}},
+			want:     map[string]any{"provider": "aws", "vpcId": "vpc-1"},
+		},
+		{
+			name:     "an error from the provider is returned",
+			provider: addonProvider{namedProvider: namedProvider{name: "aws"}, err: boom},
+			wantErr:  boom,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := addonValues(context.Background(), &config.NebariConfig{ProjectName: "nebari"}, tt.provider)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("error = %v, want %v", err, tt.wantErr)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNebariRootValues(t *testing.T) {
+	redis := map[string]any{"redis": map[string]any{"auth": map[string]any{"existingSecret": "", "password": "pw"}}}
+	tests := []struct {
+		name     string
+		cfg      *config.NebariConfig
+		trustPEM string
+		want     map[string]any
+		// wantIssuer is the issuer the operator is told to use, when it is not
+		// the chart's default.
+		wantIssuer string
+	}{
+		{
+			name: "self-signed needs no certificate values",
+			cfg:  &config.NebariConfig{Certificate: &config.CertificateConfig{Type: config.CertificateTypeSelfSigned}},
+			want: map[string]any{"nebari-landing": redis},
+		},
+		{
+			name: "no certificate block",
+			cfg:  &config.NebariConfig{},
+			want: map[string]any{"nebari-landing": redis},
+		},
+		{
+			name: "let's encrypt with a staging server",
+			cfg: &config.NebariConfig{Certificate: &config.CertificateConfig{
+				Type: config.CertificateTypeLetsEncrypt,
+				ACME: &config.ACMEConfig{Email: "admin@example.com", Server: "https://acme-staging-v02.api.letsencrypt.org/directory"},
+			}},
+			want: map[string]any{
+				"nebari-landing": redis,
+				"certificate": map[string]any{
+					"type": "letsencrypt",
+					"acme": map[string]any{"email": "admin@example.com", "server": "https://acme-staging-v02.api.letsencrypt.org/directory"},
+				},
+			},
+			wantIssuer: "letsencrypt-issuer",
+		},
+		{
+			name: "let's encrypt without a server keeps the chart's default",
+			cfg: &config.NebariConfig{Certificate: &config.CertificateConfig{
+				Type: config.CertificateTypeLetsEncrypt,
+				ACME: &config.ACMEConfig{Email: "admin@example.com"},
+			}},
+			want: map[string]any{
+				"nebari-landing": redis,
+				"certificate":    map[string]any{"type": "letsencrypt", "acme": map[string]any{"email": "admin@example.com"}},
+			},
+			wantIssuer: "letsencrypt-issuer",
+		},
+		{
+			name: "an existing secret in another namespace",
+			cfg: &config.NebariConfig{Certificate: &config.CertificateConfig{
+				Type:           config.CertificateTypeExisting,
+				ExistingSecret: &config.ExistingSecretRef{Name: "wildcard", Namespace: "certs"},
+			}},
+			want: map[string]any{
+				"nebari-landing": redis,
+				"certificate": map[string]any{
+					"type":           "existing",
+					"existingSecret": map[string]any{"name": "wildcard", "namespace": "certs"},
+				},
+			},
+			wantIssuer: "selfsigned-issuer",
+		},
+		{
+			name:     "a trust bundle",
+			cfg:      &config.NebariConfig{},
+			trustPEM: "-----BEGIN CERTIFICATE-----",
+			want: map[string]any{
+				"nebari-landing": redis,
+				"trust":          map[string]any{"extraCAs": "-----BEGIN CERTIFICATE-----"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := nebariRootValues(tt.cfg, tt.trustPEM, "pw")
+			want := map[string]any{"nebari": tt.want}
+			if tt.wantIssuer != "" {
+				want["nebari-controllers"] = map[string]any{"nebari-operator": map[string]any{"manager": map[string]any{
+					"envOverrides": map[string]any{"TLS_CLUSTER_ISSUER_NAME": tt.wantIssuer},
+				}}}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("values mismatch\n got: %v\nwant: %v", got, want)
+			}
+		})
+	}
+}
+
+func TestArgoCDRepository(t *testing.T) {
+	tests := []struct {
+		name string
+		src  repository.Source
+		want *argocd.Repository
+	}{
+		{name: "no repository", src: nil, want: nil},
+		{name: "a local repository is not wired in", src: repository.LocalSource{Dir: "/tmp/gitops", Branch: "main"}, want: nil},
+		{
+			name: "a remote repository",
+			src:  repository.RemoteSource{URL: "git@example.com:org/repo.git", Branch: "main", Path: "clusters/prod"},
+			want: &argocd.Repository{URL: "git@example.com:org/repo.git", Revision: "main", Path: "clusters/prod"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := argoCDRepository(tt.src)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// fakeDNSProvider is a dns.Provider with configurable external-dns settings.
+type fakeDNSProvider struct {
+	settings dns.ExternalDNSSettings
+	err      error
+}
+
+func (f *fakeDNSProvider) Name() string { return "fake" }
+
+func (f *fakeDNSProvider) Validate(context.Context, string, map[string]any, dns.ValidateOptions) error {
+	return nil
+}
+
+func (f *fakeDNSProvider) ExternalDNS(context.Context, string, map[string]any) (dns.ExternalDNSSettings, error) {
+	return f.settings, f.err
+}
+
+func TestExternalDNSValues(t *testing.T) {
+	settings := dns.ExternalDNSSettings{
+		Provider:   "fake",
+		ZoneName:   "example.com",
+		SecretName: "external-dns-fake",
+		SecretData: map[string]string{"api-token": "test-token"},
+	}
+	dnsBlock := map[string]any{"fake": map[string]any{"zone_name": "example.com"}}
+
+	tests := []struct {
+		name     string
+		provider dns.Provider
+		dns      map[string]any
+		want     *argocd.DNSValues
+		wantErr  string
+	}{
+		{
+			name:     "no dns block",
+			provider: &fakeDNSProvider{settings: settings},
+			dns:      nil,
+			want:     nil,
+		},
+		{
+			name:     "a dns block",
+			provider: &fakeDNSProvider{settings: settings},
+			dns:      dnsBlock,
+			want: &argocd.DNSValues{
+				Provider:   "fake",
+				ZoneName:   "example.com",
+				Domain:     "nebari.example.com",
+				SecretName: "external-dns-fake",
+				SecretData: map[string]string{"api-token": "test-token"},
+			},
+		},
+		{
+			name:     "a credential that is not set fails",
+			provider: &fakeDNSProvider{err: errors.New("TOKEN environment variable is required")},
+			dns:      dnsBlock,
+			wantErr:  "TOKEN environment variable is required",
+		},
+		{
+			name:     "a provider that is not registered fails",
+			provider: nil,
+			dns:      dnsBlock,
+			wantErr:  "get dns provider",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			reg := registry.NewRegistry()
+			if tt.provider != nil {
+				if err := reg.DNSProviders.Register(ctx, "fake", tt.provider); err != nil {
+					t.Fatalf("register dns provider: %v", err)
+				}
+			}
+			client := &Client{registry: reg}
+			got, err := client.externalDNSValues(ctx, testConfig("nebari.example.com", tt.dns))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want one containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("externalDNSValues() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGatewayServiceAnnotations(t *testing.T) {
+	provider := map[string]string{"service.beta.kubernetes.io/aws-load-balancer-type": "external"}
+	tests := []struct {
+		name string
+		in   map[string]string
+		dns  *argocd.DNSValues
+		want map[string]string
+	}{
+		{name: "no DNS provider", in: provider, dns: nil, want: provider},
+		{name: "no provider annotations and no DNS provider", in: nil, dns: nil, want: nil},
+		{
+			name: "external-dns adds the domain and a wildcard",
+			in:   provider,
+			dns:  &argocd.DNSValues{Domain: "nebari.example.com"},
+			want: map[string]string{
+				"service.beta.kubernetes.io/aws-load-balancer-type": "external",
+				"external-dns.kubernetes.io/hostname":               "nebari.example.com,*.nebari.example.com",
+			},
+		},
+		{
+			name: "no provider annotations",
+			in:   nil,
+			dns:  &argocd.DNSValues{Domain: "nebari.example.com"},
+			want: map[string]string{"external-dns.kubernetes.io/hostname": "nebari.example.com,*.nebari.example.com"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := gatewayServiceAnnotations(tt.in, tt.dns)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("gatewayServiceAnnotations() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	// The provider's map is not changed.
+	if _, ok := provider["external-dns.kubernetes.io/hostname"]; ok {
+		t.Error("the provider's annotations were modified")
 	}
 }

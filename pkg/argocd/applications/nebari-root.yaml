@@ -1,0 +1,37 @@
+# Installs Nebari, from the nebari-argocd chart in the nebari-charts
+# repository, which creates one Application per Nebari chart. It mirrors
+# nebari-root.yaml in that repository. NIC creates this Application once and
+# never changes it again: its version and its values belong to the user, on the
+# cluster or in their repository.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nebari-root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/nebari-dev/nebari-charts
+    path: charts/nebari-argocd
+    # Hardcoded to main for now. It has to become the Nebari version this nic
+    # release was tested with.
+    targetRevision: main
+    helm:
+      parameters:
+        # The charts are taken from the same revision as this Application.
+        - name: charts.revision
+          value: $ARGOCD_APP_SOURCE_TARGET_REVISION
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      # Deleting this Application, or a file it rendered, removes nothing.
+      prune: false
+      selfHeal: true
+    retry:
+      limit: -1
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
