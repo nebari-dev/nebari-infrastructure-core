@@ -1,6 +1,6 @@
 module "aks_cluster" {
   source  = "nebari-dev/aks-cluster/azurerm"
-  version = "0.3.0"
+  version = "0.4.0"
 
   project_name                 = var.project_name
   location                     = var.location
@@ -22,6 +22,7 @@ module "aks_cluster" {
   private_cluster_enabled      = var.private_cluster_enabled
   authorized_ip_ranges         = var.authorized_ip_ranges
   sku_tier                     = var.sku_tier
+  workload_identity_enabled    = var.workload_identity_enabled
   identity_type                = var.identity_type
   node_groups                  = var.node_groups
 

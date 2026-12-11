@@ -14,14 +14,19 @@ type Config struct {
 	ResourceGroupName string `yaml:"resource_group_name,omitempty"`
 	// CreateResourceGroup is tri-state: nil = infer (true unless ResourceGroupName
 	// is set), &true = always create, &false = never create (must supply ResourceGroupName).
-	CreateResourceGroup   *bool                `yaml:"create_resource_group,omitempty"`
-	KubernetesVersion     string               `yaml:"kubernetes_version,omitempty"`
-	SKUTier               string               `yaml:"sku_tier,omitempty"`
-	PrivateClusterEnabled bool                 `yaml:"private_cluster_enabled,omitempty"`
-	AuthorizedIPRanges    []string             `yaml:"authorized_ip_ranges,omitempty"`
-	Network               *NetworkConfig       `yaml:"network,omitempty"`
-	NodeGroups            map[string]NodeGroup `yaml:"node_groups"`
-	Tags                  map[string]string    `yaml:"tags,omitempty"`
+	CreateResourceGroup   *bool    `yaml:"create_resource_group,omitempty"`
+	KubernetesVersion     string   `yaml:"kubernetes_version,omitempty"`
+	SKUTier               string   `yaml:"sku_tier,omitempty"`
+	PrivateClusterEnabled bool     `yaml:"private_cluster_enabled,omitempty"`
+	AuthorizedIPRanges    []string `yaml:"authorized_ip_ranges,omitempty"`
+	// WorkloadIdentityEnabled turns on AKS workload identity, so pods running
+	// as a federated service account can get Microsoft Entra tokens (for
+	// example to read a storage account) without secrets. The cluster's OIDC
+	// issuer, which it relies on, is always enabled.
+	WorkloadIdentityEnabled bool                 `yaml:"workload_identity_enabled,omitempty"`
+	Network                 *NetworkConfig       `yaml:"network,omitempty"`
+	NodeGroups              map[string]NodeGroup `yaml:"node_groups"`
+	Tags                    map[string]string    `yaml:"tags,omitempty"`
 }
 
 // NetworkConfig groups all VNet/subnet/CIDR knobs.

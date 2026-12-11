@@ -26,6 +26,7 @@ Config is the user-facing Azure cluster configuration as parsed from the
 | SKUTier | `sku_tier` | string | No |  |
 | PrivateClusterEnabled | `private_cluster_enabled` | bool | No |  |
 | AuthorizedIPRanges | `authorized_ip_ranges` | `[]string` | No |  |
+| WorkloadIdentityEnabled | `workload_identity_enabled` | bool | No | WorkloadIdentityEnabled turns on AKS workload identity, so pods running as a federated service account can get Microsoft Entra tokens (for example to read a storage account) without secrets. The cl... |
 | Network | `network` | `*NetworkConfig` | No |  |
 | NodeGroups | `node_groups` | `map[string]NodeGroup` | Yes |  |
 | Tags | `tags` | `map[string]string` | No |  |
