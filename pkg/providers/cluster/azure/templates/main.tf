@@ -1,6 +1,6 @@
 module "aks_cluster" {
-  source  = "nebari-dev/aks-cluster/azurerm"
-  version = "0.4.0"
+  # Temporary: the workload-identity branch until the module releases v0.4.0.
+  source = "git::https://github.com/nebari-dev/terraform-azurerm-aks-cluster.git?ref=77057a671ba6578e253dabd8e1afa90b9227ba3e"
 
   project_name                 = var.project_name
   location                     = var.location
