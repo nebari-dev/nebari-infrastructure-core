@@ -5,7 +5,7 @@ goes away. Every app's hostname resolves from the start, so nobody looking up a
 new app's hostname before its record exists gets a "does not exist" answer that
 resolvers then keep for the zone's negative cache time.
 
-It reads the two names from the external-dns.alpha.kubernetes.io/hostname
+It reads the two names from the external-dns.kubernetes.io/hostname
 annotation on the gateway's Service, which NIC adds to the load balancer
 annotations it hands to Nebari. Only Services with that annotation get records.
 

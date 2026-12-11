@@ -11,7 +11,9 @@ import (
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/argocd"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/dns"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/repository"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/registry"
 )
 
 func TestGenerateSecurePassword(t *testing.T) {
@@ -307,5 +309,135 @@ func TestArgoCDRepository(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// fakeDNSProvider is a dns.Provider with configurable external-dns settings.
+type fakeDNSProvider struct {
+	settings dns.ExternalDNSSettings
+	err      error
+}
+
+func (f *fakeDNSProvider) Name() string { return "fake" }
+
+func (f *fakeDNSProvider) Validate(context.Context, string, map[string]any, dns.ValidateOptions) error {
+	return nil
+}
+
+func (f *fakeDNSProvider) ExternalDNS(context.Context, string, map[string]any) (dns.ExternalDNSSettings, error) {
+	return f.settings, f.err
+}
+
+func TestExternalDNSValues(t *testing.T) {
+	settings := dns.ExternalDNSSettings{
+		Provider:   "fake",
+		ZoneName:   "example.com",
+		SecretName: "external-dns-fake",
+		SecretData: map[string]string{"api-token": "test-token"},
+	}
+	dnsBlock := map[string]any{"fake": map[string]any{"zone_name": "example.com"}}
+
+	tests := []struct {
+		name     string
+		provider dns.Provider
+		dns      map[string]any
+		want     *argocd.DNSValues
+		wantErr  string
+	}{
+		{
+			name:     "no dns block",
+			provider: &fakeDNSProvider{settings: settings},
+			dns:      nil,
+			want:     nil,
+		},
+		{
+			name:     "a dns block",
+			provider: &fakeDNSProvider{settings: settings},
+			dns:      dnsBlock,
+			want: &argocd.DNSValues{
+				Provider:   "fake",
+				ZoneName:   "example.com",
+				Domain:     "nebari.example.com",
+				SecretName: "external-dns-fake",
+				SecretData: map[string]string{"api-token": "test-token"},
+			},
+		},
+		{
+			name:     "a credential that is not set fails",
+			provider: &fakeDNSProvider{err: errors.New("TOKEN environment variable is required")},
+			dns:      dnsBlock,
+			wantErr:  "TOKEN environment variable is required",
+		},
+		{
+			name:     "a provider that is not registered fails",
+			provider: nil,
+			dns:      dnsBlock,
+			wantErr:  "get dns provider",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			reg := registry.NewRegistry()
+			if tt.provider != nil {
+				if err := reg.DNSProviders.Register(ctx, "fake", tt.provider); err != nil {
+					t.Fatalf("register dns provider: %v", err)
+				}
+			}
+			client := &Client{registry: reg}
+			got, err := client.externalDNSValues(ctx, testConfig("nebari.example.com", tt.dns))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want one containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("externalDNSValues() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGatewayServiceAnnotations(t *testing.T) {
+	provider := map[string]string{"service.beta.kubernetes.io/aws-load-balancer-type": "external"}
+	tests := []struct {
+		name string
+		in   map[string]string
+		dns  *argocd.DNSValues
+		want map[string]string
+	}{
+		{name: "no DNS provider", in: provider, dns: nil, want: provider},
+		{name: "no provider annotations and no DNS provider", in: nil, dns: nil, want: nil},
+		{
+			name: "external-dns adds the domain and a wildcard",
+			in:   provider,
+			dns:  &argocd.DNSValues{Domain: "nebari.example.com"},
+			want: map[string]string{
+				"service.beta.kubernetes.io/aws-load-balancer-type": "external",
+				"external-dns.kubernetes.io/hostname":               "nebari.example.com,*.nebari.example.com",
+			},
+		},
+		{
+			name: "no provider annotations",
+			in:   nil,
+			dns:  &argocd.DNSValues{Domain: "nebari.example.com"},
+			want: map[string]string{"external-dns.kubernetes.io/hostname": "nebari.example.com,*.nebari.example.com"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := gatewayServiceAnnotations(tt.in, tt.dns)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("gatewayServiceAnnotations() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	// The provider's map is not changed.
+	if _, ok := provider["external-dns.kubernetes.io/hostname"]; ok {
+		t.Error("the provider's annotations were modified")
 	}
 }

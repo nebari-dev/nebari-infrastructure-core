@@ -3,6 +3,7 @@ package argocd
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -149,7 +150,7 @@ func TestAddonsApplication(t *testing.T) {
 		Enabled  bool   `json:"clusterAutoscaler"`
 	}
 
-	app, err := addonsApplication(infra{Provider: "aws", VPCID: "vpc-1", Enabled: true}, nil, nil)
+	app, err := addonsApplication(infra{Provider: "aws", VPCID: "vpc-1", Enabled: true}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -171,7 +172,7 @@ func TestAddonsApplication(t *testing.T) {
 		t.Errorf("retry limit = %d, want -1", limit)
 	}
 
-	if _, err := addonsApplication("not an object", nil, nil); err == nil {
+	if _, err := addonsApplication("not an object", nil, nil, nil); err == nil {
 		t.Error("expected an error for infra values that are not an object")
 	}
 }
@@ -274,7 +275,7 @@ func TestAddonsApplicationWithRepository(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			app, err := addonsApplication(map[string]any{"provider": "aws"}, &tt.repo, nil)
+			app, err := addonsApplication(map[string]any{"provider": "aws"}, &tt.repo, nil, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -340,7 +341,7 @@ func TestAddonsApplicationWithArgoCD(t *testing.T) {
 		Namespace: "argocd",
 		Values:    map[string]any{"dex": map[string]any{"enabled": false}},
 	}
-	app, err := addonsApplication(map[string]any{"provider": "aws"}, nil, self)
+	app, err := addonsApplication(map[string]any{"provider": "aws"}, nil, self, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -355,5 +356,76 @@ func TestAddonsApplicationWithArgoCD(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("infra = %v, want %v", got, want)
+	}
+}
+
+func TestAddonsApplicationWithDNS(t *testing.T) {
+	dnsValues := &DNSValues{
+		Provider:   "cloudflare",
+		ZoneName:   "example.com",
+		Domain:     "nebari.example.com",
+		SecretName: "external-dns-cloudflare",
+		SecretData: map[string]string{"api-token": "test-token"},
+	}
+	app, err := addonsApplication(map[string]any{"provider": "aws"}, nil, nil, dnsValues)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got, _, _ := unstructured.NestedMap(app.Object, "spec", "source", "helm", "valuesObject", "infra", "dns")
+	want := map[string]any{"provider": "cloudflare", "zoneName": "example.com", "domain": "nebari.example.com"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("infra.dns = %v, want %v", got, want)
+	}
+	// The credential must never be in the Application.
+	raw, err := app.MarshalJSON()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(raw), "test-token") {
+		t.Error("the DNS credential is in the Application")
+	}
+}
+
+func TestWriteExternalDNSSecret(t *testing.T) {
+	ctx := context.Background()
+	values := func(token string) *DNSValues {
+		return &DNSValues{SecretName: "external-dns-cloudflare", SecretData: map[string]string{"api-token": token}}
+	}
+	tests := []struct {
+		name      string
+		values    []*DNSValues
+		wantToken string
+		wantNone  bool
+	}{
+		{name: "no DNS provider writes nothing", values: []*DNSValues{nil}, wantNone: true},
+		{name: "a provider with no credential writes nothing", values: []*DNSValues{{Provider: "route53"}}, wantNone: true},
+		{name: "creates the namespace and the secret", values: []*DNSValues{values("first")}, wantToken: "first"},
+		{name: "a later deploy updates the secret", values: []*DNSValues{values("first"), values("second")}, wantToken: "second"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fake.NewClientset()
+			for _, v := range tt.values {
+				if err := WriteExternalDNSSecret(ctx, client, v); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+			secret, err := client.CoreV1().Secrets("external-dns").Get(ctx, "external-dns-cloudflare", metav1.GetOptions{})
+			if tt.wantNone {
+				if err == nil {
+					t.Fatal("a secret was written")
+				}
+				if _, nsErr := client.CoreV1().Namespaces().Get(ctx, "external-dns", metav1.GetOptions{}); nsErr == nil {
+					t.Error("the namespace was created")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("get secret: %v", err)
+			}
+			if got := string(secret.Data["api-token"]); got != tt.wantToken {
+				t.Errorf("api-token = %q, want %q", got, tt.wantToken)
+			}
+		})
 	}
 }

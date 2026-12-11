@@ -61,8 +61,8 @@ type DeployResult struct {
 
 // Deploy creates or updates Nebari infrastructure and installs foundational
 // software on top. It provisions the cluster described in cfg, installs the
-// foundational software, and (optionally) provisions DNS records when a
-// domain and DNS provider are configured.
+// foundational software, and (optionally) sets up external-dns when a domain
+// and DNS provider are configured.
 func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts DeployOptions) (*DeployResult, error) {
 	tracer := otel.Tracer("nebari-infrastructure-core")
 	ctx, span := tracer.Start(ctx, "nic.Deploy")
@@ -186,6 +186,20 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 		return nil, err
 	}
 
+	// Get what external-dns needs before provisioning any infrastructure, so a
+	// DNS credential that is not set fails here and not after the cluster
+	// exists. Skipped in dry-run, which needs no credentials.
+	var dnsValues *argocd.DNSValues
+	if !opts.DryRun {
+		dnsValues, err = c.externalDNSValues(ctx, cfg)
+		if err != nil {
+			span.RecordError(err)
+			status.Send(ctx, status.NewUpdate(status.LevelError, "DNS settings for external-dns are not usable").
+				WithMetadata("error", err.Error()))
+			return nil, err
+		}
+	}
+
 	// Reject a PlanOut the run could never honor before provisioning any
 	// infrastructure: without DryRun it would be a real apply with no file,
 	// and on a provider with no plan it would exit 0 and write nothing.
@@ -276,7 +290,7 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 			// From here Argo CD installs the add-ons and Nebari. NIC only tells
 			// it about the cluster and creates the two Applications.
 			status.Progress(ctx, "Creating the add-ons and Nebari Applications")
-			if err := c.bootstrapArgoCD(ctx, cfg, clusterProvider, infraSettings, repoSource, trustPEM, argoCDCfg); err != nil {
+			if err := c.bootstrapArgoCD(ctx, cfg, clusterProvider, infraSettings, repoSource, trustPEM, argoCDCfg, dnsValues); err != nil {
 				span.RecordError(err)
 				status.Send(ctx, status.NewUpdate(status.LevelError, "Failed to create the add-ons and Nebari Applications").
 					WithMetadata("error", err.Error()))
@@ -289,16 +303,15 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 		status.Info(ctx, "Would install Argo CD and foundational services (dry-run mode)")
 	}
 
-	// Look up the LB endpoint and provision DNS records if configured. With a
-	// host-port gateway (local kind clusters) there is no load balancer: the
-	// platform is published on the provider's host address, so report that
-	// directly. There are no DNS records to provision on this path:
-	// ensureDNSSupported rejected any dns block up front.
+	// Look up the LB endpoint, to report it. NIC creates no DNS records:
+	// external-dns does, from the cluster. With a host-port gateway (local kind
+	// clusters) there is no load balancer: the platform is published on the
+	// provider's host address, so report that directly.
 	if cfg.Domain != "" && !opts.DryRun {
 		if addr := infraSettings.GatewayHostAddress; addr != "" {
 			result.LBEndpoint = &endpoint.LoadBalancerEndpoint{IP: addr, Port: infraSettings.HTTPSPort}
 		} else {
-			result.LBEndpoint = c.lookupEndpointAndProvisionDNS(ctx, cfg, clusterProvider, reg)
+			result.LBEndpoint = c.lookupEndpoint(ctx, cfg, clusterProvider)
 		}
 	}
 
@@ -337,10 +350,10 @@ func (c *Client) resolveRepositorySource(ctx context.Context, cfg *config.Nebari
 	return src, nil
 }
 
-// lookupEndpointAndProvisionDNS gets the load balancer endpoint from the cluster
-// and provisions DNS records if a DNS provider is configured. Returns the LB
-// endpoint for use in manual DNS guidance (may be nil if lookup failed).
-func (c *Client) lookupEndpointAndProvisionDNS(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider, reg *registry.Registry) *endpoint.LoadBalancerEndpoint {
+// lookupEndpoint gets the load balancer endpoint from the cluster, for the
+// deploy result and for manual DNS guidance. It returns nil if the lookup
+// failed.
+func (c *Client) lookupEndpoint(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider) *endpoint.LoadBalancerEndpoint {
 	kubeconfigBytes, err := clusterProvider.GetKubeconfig(ctx, cfg.ProjectName, cfg.Cluster)
 	if err != nil {
 		status.Send(ctx, status.NewUpdate(status.LevelWarning, "Could not get kubeconfig for endpoint lookup").
@@ -368,47 +381,6 @@ func (c *Client) lookupEndpointAndProvisionDNS(ctx context.Context, cfg *config.
 		status.Send(ctx, status.NewUpdate(status.LevelWarning, "Could not retrieve load balancer endpoint").
 			WithMetadata("error", err.Error()))
 		return nil
-	}
-
-	// Provision DNS records if a provider is configured
-	if cfg.DNS == nil {
-		return lbEndpoint
-	}
-
-	if lbEndpoint == nil {
-		status.Warning(ctx, "Skipping DNS provisioning: load balancer endpoint not available")
-		return nil
-	}
-
-	lbEndpointStr := lbEndpoint.Hostname
-	if lbEndpointStr == "" {
-		lbEndpointStr = lbEndpoint.IP
-	}
-	if lbEndpointStr == "" {
-		status.Warning(ctx, "Load balancer endpoint has no hostname or IP, skipping DNS provisioning")
-		return lbEndpoint
-	}
-
-	dnsProvider, err := reg.DNSProviders.Get(ctx, cfg.DNS.ProviderName())
-	if err != nil {
-		status.Send(ctx, status.NewUpdate(status.LevelWarning, "DNS provider not found, skipping DNS provisioning").
-			WithMetadata("provider", cfg.DNS.ProviderName()).
-			WithMetadata("error", err.Error()))
-		return lbEndpoint
-	}
-
-	status.Send(ctx, status.NewUpdate(status.LevelProgress, "Provisioning DNS records").
-		WithResource("dns").
-		WithAction("provisioning").
-		WithMetadata("provider", cfg.DNS.ProviderName()).
-		WithMetadata("domain", cfg.Domain))
-	if err := dnsProvider.ProvisionRecords(ctx, cfg.Domain, cfg.DNS.ProviderConfig(), lbEndpointStr); err != nil {
-		status.Send(ctx, status.NewUpdate(status.LevelWarning, "Failed to provision DNS records").
-			WithMetadata("error", err.Error()))
-		status.Warning(ctx, "You can configure DNS manually - see instructions below")
-	} else {
-		status.Send(ctx, status.NewUpdate(status.LevelSuccess, "DNS records provisioned successfully").
-			WithMetadata("domain", cfg.Domain))
 	}
 
 	return lbEndpoint
@@ -549,7 +521,7 @@ func argoCDRepository(src repository.Source) *argocd.Repository {
 // bootstrapArgoCD tells a freshly installed Argo CD what to install: the
 // cluster's values go on the cluster Secret, the add-ons Application is
 // applied, and the Nebari Application is created if the cluster has none.
-func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider, infraSettings cluster.InfraSettings, repoSource repository.Source, trustPEM string, argoCDCfg argocd.Config) error {
+func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider, infraSettings cluster.InfraSettings, repoSource repository.Source, trustPEM string, argoCDCfg argocd.Config, dnsValues *argocd.DNSValues) error {
 	tracer := otel.Tracer("nebari-infrastructure-core")
 	ctx, span := tracer.Start(ctx, "nic.bootstrapArgoCD")
 	defer span.End()
@@ -578,11 +550,12 @@ func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, 
 	params := argocd.BootstrapParams{
 		Namespace: argoCDCfg.Namespace,
 		ArgoCD:    &argoCDCfg,
+		DNS:       dnsValues,
 		Cluster: argocd.ClusterValues{
 			Domain:                  cfg.Domain,
 			HTTPSPort:               infraSettings.HTTPSPort,
 			GatewayHostPorts:        infraSettings.GatewayHostAddress != "",
-			LoadBalancerAnnotations: infraSettings.LoadBalancerAnnotations,
+			LoadBalancerAnnotations: gatewayServiceAnnotations(infraSettings.LoadBalancerAnnotations, dnsValues),
 			StorageClass:            infraSettings.StorageClass,
 			Repository:              argoCDRepository(repoSource),
 		},
@@ -596,4 +569,64 @@ func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, 
 	}
 	span.SetAttributes(attribute.Bool("nebari_root_created", created))
 	return nil
+}
+
+// externalDNSValues asks the DNS provider where external-dns works and for the
+// credential it needs. It returns nil when the cluster has no DNS provider, and
+// external-dns is then not installed.
+//
+// It makes no network call, so Deploy runs it before the cluster is
+// provisioned: a credential that is not set fails the deploy at the start.
+// Whether the credential works is only known once external-dns runs.
+func (c *Client) externalDNSValues(ctx context.Context, cfg *config.NebariConfig) (*argocd.DNSValues, error) {
+	tracer := otel.Tracer("nebari-infrastructure-core")
+	ctx, span := tracer.Start(ctx, "nic.externalDNSValues")
+	defer span.End()
+
+	if cfg.DNS == nil {
+		return nil, nil
+	}
+	name := cfg.DNS.ProviderName()
+	span.SetAttributes(attribute.String("dns_provider", name))
+
+	provider, err := c.registry.DNSProviders.Get(ctx, name)
+	if err != nil {
+		span.RecordError(err)
+		return nil, fmt.Errorf("get dns provider %q: %w", name, err)
+	}
+	settings, err := provider.ExternalDNS(ctx, cfg.Domain, cfg.DNS.ProviderConfig())
+	if err != nil {
+		span.RecordError(err)
+		return nil, fmt.Errorf("dns provider %q: %w", name, err)
+	}
+	return &argocd.DNSValues{
+		Provider:   settings.Provider,
+		ZoneName:   settings.ZoneName,
+		Domain:     cfg.Domain,
+		SecretName: settings.SecretName,
+		SecretData: settings.SecretData,
+	}, nil
+}
+
+// externalDNSHostnameAnnotation tells external-dns which names to create for a
+// Service. The add-ons chart runs external-dns with the service source, so it
+// only acts on Services that carry it. Since external-dns v0.22.0 the prefix is
+// external-dns.kubernetes.io/, and the older external-dns.alpha.kubernetes.io/
+// is ignored unless legacy support is turned on.
+const externalDNSHostnameAnnotation = "external-dns.kubernetes.io/hostname"
+
+// gatewayServiceAnnotations returns the annotations for the gateway's Service:
+// the cluster provider's, plus, when external-dns is set up, the names it should
+// create. Those are the cluster's domain and a wildcard under it, so every
+// app's hostname resolves as soon as the gateway has an address.
+func gatewayServiceAnnotations(provider map[string]string, dnsValues *argocd.DNSValues) map[string]string {
+	if dnsValues == nil || dnsValues.Domain == "" {
+		return provider
+	}
+	out := make(map[string]string, len(provider)+1)
+	for k, v := range provider {
+		out[k] = v
+	}
+	out[externalDNSHostnameAnnotation] = fmt.Sprintf("%s,*.%s", dnsValues.Domain, dnsValues.Domain)
+	return out
 }

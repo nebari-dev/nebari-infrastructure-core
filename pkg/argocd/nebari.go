@@ -52,6 +52,10 @@ const (
 	repositoryRevisionAnnotation = "nebari.dev/repository-revision"
 	repositoryPathAnnotation     = "nebari.dev/repository-path"
 
+	// externalDNSNamespace is where external-dns runs. The add-ons chart uses
+	// the same name, in charts/nebari-addons/templates/shared/external-dns.yaml.
+	externalDNSNamespace = "external-dns"
+
 	// addonsValuesFile is the file in the cluster's repository with the user's
 	// values for the add-ons, relative to the cluster's directory in it.
 	addonsValuesFile = "values/addons.yaml"
@@ -68,6 +72,22 @@ type Repository struct {
 	Revision string
 	// Path is the cluster's directory in the repository. Empty is the root.
 	Path string
+}
+
+// DNSValues is what external-dns needs to manage the cluster's DNS records.
+// NIC does not create records. It tells external-dns where to work and gives it
+// the credential.
+type DNSValues struct {
+	// Provider is the name external-dns has for the DNS provider.
+	Provider string
+	// ZoneName is the name of the zone the records go in.
+	ZoneName string
+	// Domain is the cluster's domain. external-dns only manages names under it.
+	Domain string
+	// SecretName and SecretData are the Secret external-dns reads its
+	// credential from. Empty for a provider that needs none in the cluster.
+	SecretName string
+	SecretData map[string]string
 }
 
 // ClusterValues is what Nebari needs to know about the cluster it runs on.
@@ -232,14 +252,15 @@ func toJSONObject(v any) (map[string]any, error) {
 // cluster.
 //
 // self is the Argo CD install NIC made, or nil. With it, the chart gets what
-// it needs for Argo CD to manage itself.
+// it needs for Argo CD to manage itself. dnsValues says where external-dns
+// works, or is nil when the cluster has no DNS provider.
 //
 // With a repository, the Application gets it as a second source and reads the
 // user's values for the add-ons from it. A missing file is ignored, so the
 // add-ons install with NIC's values until the user adds one. The repository's
 // branch has to exist: Argo CD cannot sync an Application with a source it
 // cannot resolve.
-func addonsApplication(infra any, repo *Repository, self *Config) (*unstructured.Unstructured, error) {
+func addonsApplication(infra any, repo *Repository, self *Config, dnsValues *DNSValues) (*unstructured.Unstructured, error) {
 	app, err := decodeApplication(addonsApplicationManifest)
 	if err != nil {
 		return nil, err
@@ -259,6 +280,15 @@ func addonsApplication(infra any, repo *Repository, self *Config) (*unstructured
 			"chartVersion": self.Version,
 			"namespace":    self.Namespace,
 			"values":       values,
+		}
+	}
+	if dnsValues != nil {
+		// Only where external-dns works. The credential goes in a Secret and
+		// never in the Application.
+		infraObject["dns"] = map[string]any{
+			"provider": dnsValues.Provider,
+			"zoneName": dnsValues.ZoneName,
+			"domain":   dnsValues.Domain,
 		}
 	}
 	if err := unstructured.SetNestedMap(app.Object, infraObject, "spec", "source", "helm", "valuesObject", "infra"); err != nil {
@@ -294,12 +324,12 @@ func addonsApplication(infra any, repo *Repository, self *Config) (*unstructured
 // ApplyAddons creates or updates the nebari-addons Application. It runs at
 // every deploy, so the add-ons follow the nic binary and the infrastructure.
 // repo is the cluster's repository, or nil when it has none.
-func ApplyAddons(ctx context.Context, client dynamic.Interface, infra any, repo *Repository, self *Config) error {
+func ApplyAddons(ctx context.Context, client dynamic.Interface, infra any, repo *Repository, self *Config, dnsValues *DNSValues) error {
 	tracer := otel.Tracer("nebari-infrastructure-core")
 	ctx, span := tracer.Start(ctx, "argocd.ApplyAddons")
 	defer span.End()
 
-	app, err := addonsApplication(infra, repo, self)
+	app, err := addonsApplication(infra, repo, self, dnsValues)
 	if err != nil {
 		span.RecordError(err)
 		return err
@@ -373,6 +403,61 @@ func EnsureNebariRoot(ctx context.Context, client dynamic.Interface, values map[
 	return true, nil
 }
 
+// WriteExternalDNSSecret creates or updates the Secret external-dns reads its
+// credential from, and the namespace it lives in. It does nothing when the
+// cluster has no DNS provider or the provider needs no credential in the
+// cluster. It runs before the add-ons are applied. If external-dns starts
+// first, its pod waits for the Secret.
+func WriteExternalDNSSecret(ctx context.Context, client kubernetes.Interface, values *DNSValues) error {
+	tracer := otel.Tracer("nebari-infrastructure-core")
+	ctx, span := tracer.Start(ctx, "argocd.WriteExternalDNSSecret")
+	defer span.End()
+
+	if values == nil || values.SecretName == "" {
+		span.SetAttributes(attribute.Bool("written", false))
+		return nil
+	}
+	span.SetAttributes(attribute.Bool("written", true), attribute.String("secret_name", values.SecretName))
+
+	if err := createNamespace(ctx, client, externalDNSNamespace); err != nil {
+		span.RecordError(err)
+		return fmt.Errorf("create namespace %s: %w", externalDNSNamespace, err)
+	}
+
+	data := make(map[string][]byte, len(values.SecretData))
+	for k, v := range values.SecretData {
+		data[k] = []byte(v)
+	}
+	secrets := client.CoreV1().Secrets(externalDNSNamespace)
+	existing, err := secrets.Get(ctx, values.SecretName, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: values.SecretName, Namespace: externalDNSNamespace},
+			Type:       corev1.SecretTypeOpaque,
+			Data:       data,
+		}
+		if _, err := secrets.Create(ctx, secret, metav1.CreateOptions{}); err != nil {
+			span.RecordError(err)
+			return fmt.Errorf("create secret %s/%s: %w", externalDNSNamespace, values.SecretName, err)
+		}
+	case err != nil:
+		span.RecordError(err)
+		return fmt.Errorf("get secret %s/%s: %w", externalDNSNamespace, values.SecretName, err)
+	default:
+		existing.Data = data
+		if _, err := secrets.Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
+			span.RecordError(err)
+			return fmt.Errorf("update secret %s/%s: %w", externalDNSNamespace, values.SecretName, err)
+		}
+	}
+
+	status.Send(ctx, status.NewUpdate(status.LevelInfo, "Wrote the DNS credential for external-dns").
+		WithResource("external-dns-secret").
+		WithAction("written"))
+	return nil
+}
+
 // BootstrapParams is what Bootstrap needs.
 type BootstrapParams struct {
 	// Namespace is Argo CD's namespace, where the cluster Secret goes.
@@ -389,6 +474,9 @@ type BootstrapParams struct {
 	// values. The add-ons chart uses it to let Argo CD manage itself. Nil
 	// leaves Argo CD out of the add-ons.
 	ArgoCD *Config
+	// DNS says where external-dns works and holds its credential. Nil when the
+	// cluster has no DNS provider, and external-dns is then not installed.
+	DNS *DNSValues
 }
 
 // Bootstrap tells Argo CD what to install: it writes the cluster Secret, applies
@@ -414,7 +502,11 @@ func Bootstrap(ctx context.Context, kubeconfigBytes []byte, params BootstrapPara
 		span.RecordError(err)
 		return false, err
 	}
-	if err := ApplyAddons(ctx, dynamicClient, params.AddonsInfra, params.Cluster.Repository, params.ArgoCD); err != nil {
+	if err := WriteExternalDNSSecret(ctx, k8sClient, params.DNS); err != nil {
+		span.RecordError(err)
+		return false, err
+	}
+	if err := ApplyAddons(ctx, dynamicClient, params.AddonsInfra, params.Cluster.Repository, params.ArgoCD, params.DNS); err != nil {
 		span.RecordError(err)
 		return false, err
 	}
