@@ -7,138 +7,32 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 )
 
-// TestShouldSkipUpgrade tests the shouldSkipUpgrade function with real release objects
-func TestShouldSkipUpgrade(t *testing.T) {
+// TestIsInstalled covers when NIC leaves an existing Argo CD release alone.
+func TestIsInstalled(t *testing.T) {
+	withStatus := func(status release.Status, version string) *release.Release {
+		return &release.Release{
+			Info:  &release.Info{Status: status},
+			Chart: &chart.Chart{Metadata: &chart.Metadata{Version: version}},
+		}
+	}
 	tests := []struct {
-		name          string
-		release       *release.Release
-		targetVersion string
-		want          bool
+		name    string
+		release *release.Release
+		want    bool
 	}{
-		{
-			name:          "nil release",
-			release:       nil,
-			targetVersion: "9.4.1",
-			want:          false,
-		},
-		{
-			name: "nil chart",
-			release: &release.Release{
-				Info:  &release.Info{Status: release.StatusDeployed},
-				Chart: nil,
-			},
-			targetVersion: "9.4.1",
-			want:          false,
-		},
-		{
-			name: "nil metadata",
-			release: &release.Release{
-				Info: &release.Info{Status: release.StatusDeployed},
-				Chart: &chart.Chart{
-					Metadata: nil,
-				},
-			},
-			targetVersion: "9.4.1",
-			want:          false,
-		},
-		{
-			name: "nil info",
-			release: &release.Release{
-				Info: nil,
-				Chart: &chart.Chart{
-					Metadata: &chart.Metadata{
-						Version: "9.4.1",
-					},
-				},
-			},
-			targetVersion: "9.4.1",
-			want:          false,
-		},
-		{
-			name: "deployed and version matches - skip upgrade",
-			release: &release.Release{
-				Info: &release.Info{Status: release.StatusDeployed},
-				Chart: &chart.Chart{
-					Metadata: &chart.Metadata{
-						Version: "9.4.1",
-					},
-				},
-			},
-			targetVersion: "9.4.1",
-			want:          true,
-		},
-		{
-			name: "deployed but version differs - upgrade needed",
-			release: &release.Release{
-				Info: &release.Info{Status: release.StatusDeployed},
-				Chart: &chart.Chart{
-					Metadata: &chart.Metadata{
-						Version: "9.4.0",
-					},
-				},
-			},
-			targetVersion: "9.4.1",
-			want:          false,
-		},
-		{
-			name: "failed status even with matching version - upgrade needed",
-			release: &release.Release{
-				Info: &release.Info{Status: release.StatusFailed},
-				Chart: &chart.Chart{
-					Metadata: &chart.Metadata{
-						Version: "9.4.1",
-					},
-				},
-			},
-			targetVersion: "9.4.1",
-			want:          false,
-		},
-		{
-			name: "pending-upgrade status even with matching version - upgrade needed",
-			release: &release.Release{
-				Info: &release.Info{Status: release.StatusPendingUpgrade},
-				Chart: &chart.Chart{
-					Metadata: &chart.Metadata{
-						Version: "9.4.1",
-					},
-				},
-			},
-			targetVersion: "9.4.1",
-			want:          false,
-		},
-		{
-			name: "major version difference - upgrade needed",
-			release: &release.Release{
-				Info: &release.Info{Status: release.StatusDeployed},
-				Chart: &chart.Chart{
-					Metadata: &chart.Metadata{
-						Version: "7.7.9",
-					},
-				},
-			},
-			targetVersion: "9.4.1",
-			want:          false,
-		},
-		{
-			name: "downgrade - still triggers upgrade",
-			release: &release.Release{
-				Info: &release.Info{Status: release.StatusDeployed},
-				Chart: &chart.Chart{
-					Metadata: &chart.Metadata{
-						Version: "9.5.0",
-					},
-				},
-			},
-			targetVersion: "9.4.1",
-			want:          false,
-		},
+		{name: "no release", release: nil, want: false},
+		{name: "no info", release: &release.Release{}, want: false},
+		{name: "deployed", release: withStatus(release.StatusDeployed, "9.7.1"), want: true},
+		{name: "deployed at an older version is still left alone", release: withStatus(release.StatusDeployed, "7.7.9"), want: true},
+		{name: "deployed without chart metadata", release: &release.Release{Info: &release.Info{Status: release.StatusDeployed}}, want: true},
+		{name: "failed", release: withStatus(release.StatusFailed, "9.7.1"), want: false},
+		{name: "pending install", release: withStatus(release.StatusPendingInstall, "9.7.1"), want: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := shouldSkipUpgrade(tt.release, tt.targetVersion)
-			if got != tt.want {
-				t.Errorf("shouldSkipUpgrade() = %v, want %v", got, tt.want)
+			if got := isInstalled(tt.release); got != tt.want {
+				t.Errorf("isInstalled() = %v, want %v", got, tt.want)
 			}
 		})
 	}

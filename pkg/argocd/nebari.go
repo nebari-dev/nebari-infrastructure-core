@@ -231,12 +231,15 @@ func toJSONObject(v any) (map[string]any, error) {
 // chart's `infra` value. infra is what the cluster provider knows about the
 // cluster.
 //
+// self is the Argo CD install NIC made, or nil. With it, the chart gets what
+// it needs for Argo CD to manage itself.
+//
 // With a repository, the Application gets it as a second source and reads the
 // user's values for the add-ons from it. A missing file is ignored, so the
 // add-ons install with NIC's values until the user adds one. The repository's
 // branch has to exist: Argo CD cannot sync an Application with a source it
 // cannot resolve.
-func addonsApplication(infra any, repo *Repository) (*unstructured.Unstructured, error) {
+func addonsApplication(infra any, repo *Repository, self *Config) (*unstructured.Unstructured, error) {
 	app, err := decodeApplication(addonsApplicationManifest)
 	if err != nil {
 		return nil, err
@@ -244,6 +247,19 @@ func addonsApplication(infra any, repo *Repository) (*unstructured.Unstructured,
 	infraObject, err := toJSONObject(infra)
 	if err != nil {
 		return nil, fmt.Errorf("convert the add-ons' infra values: %w", err)
+	}
+	if self != nil {
+		// Argo CD manages itself from the add-ons chart, at the version and
+		// with the values NIC installed it with.
+		values, err := toJSONObject(self.Values)
+		if err != nil {
+			return nil, fmt.Errorf("convert Argo CD's values: %w", err)
+		}
+		infraObject["argocd"] = map[string]any{
+			"chartVersion": self.Version,
+			"namespace":    self.Namespace,
+			"values":       values,
+		}
 	}
 	if err := unstructured.SetNestedMap(app.Object, infraObject, "spec", "source", "helm", "valuesObject", "infra"); err != nil {
 		return nil, fmt.Errorf("set the add-ons' infra values: %w", err)
@@ -278,12 +294,12 @@ func addonsApplication(infra any, repo *Repository) (*unstructured.Unstructured,
 // ApplyAddons creates or updates the nebari-addons Application. It runs at
 // every deploy, so the add-ons follow the nic binary and the infrastructure.
 // repo is the cluster's repository, or nil when it has none.
-func ApplyAddons(ctx context.Context, client dynamic.Interface, infra any, repo *Repository) error {
+func ApplyAddons(ctx context.Context, client dynamic.Interface, infra any, repo *Repository, self *Config) error {
 	tracer := otel.Tracer("nebari-infrastructure-core")
 	ctx, span := tracer.Start(ctx, "argocd.ApplyAddons")
 	defer span.End()
 
-	app, err := addonsApplication(infra, repo)
+	app, err := addonsApplication(infra, repo, self)
 	if err != nil {
 		span.RecordError(err)
 		return err
@@ -369,6 +385,10 @@ type BootstrapParams struct {
 	// NebariValues are the Helm values of the nebari-root Application when NIC
 	// creates it.
 	NebariValues map[string]any
+	// ArgoCD is the Argo CD install NIC made: its chart version, namespace and
+	// values. The add-ons chart uses it to let Argo CD manage itself. Nil
+	// leaves Argo CD out of the add-ons.
+	ArgoCD *Config
 }
 
 // Bootstrap tells Argo CD what to install: it writes the cluster Secret, applies
@@ -394,7 +414,7 @@ func Bootstrap(ctx context.Context, kubeconfigBytes []byte, params BootstrapPara
 		span.RecordError(err)
 		return false, err
 	}
-	if err := ApplyAddons(ctx, dynamicClient, params.AddonsInfra, params.Cluster.Repository); err != nil {
+	if err := ApplyAddons(ctx, dynamicClient, params.AddonsInfra, params.Cluster.Repository, params.ArgoCD); err != nil {
 		span.RecordError(err)
 		return false, err
 	}

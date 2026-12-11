@@ -149,7 +149,7 @@ func TestAddonsApplication(t *testing.T) {
 		Enabled  bool   `json:"clusterAutoscaler"`
 	}
 
-	app, err := addonsApplication(infra{Provider: "aws", VPCID: "vpc-1", Enabled: true}, nil)
+	app, err := addonsApplication(infra{Provider: "aws", VPCID: "vpc-1", Enabled: true}, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestAddonsApplication(t *testing.T) {
 		t.Errorf("retry limit = %d, want -1", limit)
 	}
 
-	if _, err := addonsApplication("not an object", nil); err == nil {
+	if _, err := addonsApplication("not an object", nil, nil); err == nil {
 		t.Error("expected an error for infra values that are not an object")
 	}
 }
@@ -274,7 +274,7 @@ func TestAddonsApplicationWithRepository(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			app, err := addonsApplication(map[string]any{"provider": "aws"}, &tt.repo)
+			app, err := addonsApplication(map[string]any{"provider": "aws"}, &tt.repo, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -331,5 +331,29 @@ func TestWriteClusterSecretRepository(t *testing.T) {
 		if _, ok := got.Annotations[k]; ok {
 			t.Errorf("annotation %s was kept", k)
 		}
+	}
+}
+
+func TestAddonsApplicationWithArgoCD(t *testing.T) {
+	self := &Config{
+		Version:   "9.7.1",
+		Namespace: "argocd",
+		Values:    map[string]any{"dex": map[string]any{"enabled": false}},
+	}
+	app, err := addonsApplication(map[string]any{"provider": "aws"}, nil, self)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got, _, _ := unstructured.NestedMap(app.Object, "spec", "source", "helm", "valuesObject", "infra")
+	want := map[string]any{
+		"provider": "aws",
+		"argocd": map[string]any{
+			"chartVersion": "9.7.1",
+			"namespace":    "argocd",
+			"values":       map[string]any{"dex": map[string]any{"enabled": false}},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("infra = %v, want %v", got, want)
 	}
 }

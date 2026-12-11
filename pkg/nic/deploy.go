@@ -260,7 +260,11 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 	if !opts.DryRun {
 		status.Progress(ctx, "Installing Argo CD on cluster")
 
-		if err := argocd.Install(ctx, cfg, clusterProvider, repoSource, trustPEM, argocd.DefaultConfig()); err != nil {
+		// Install fills in the values that depend on this cluster (the
+		// organisation's CA, a local repository's mount), so the same config is
+		// handed to the add-ons afterwards.
+		argoCDCfg := argocd.DefaultConfig()
+		if err := argocd.Install(ctx, cfg, clusterProvider, repoSource, trustPEM, argoCDCfg); err != nil {
 			// Log error but don't fail deployment
 			status.Send(ctx, status.NewUpdate(status.LevelWarning, "Failed to install Argo CD").
 				WithMetadata("error", err.Error()))
@@ -272,7 +276,7 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 			// From here Argo CD installs the add-ons and Nebari. NIC only tells
 			// it about the cluster and creates the two Applications.
 			status.Progress(ctx, "Creating the add-ons and Nebari Applications")
-			if err := c.bootstrapArgoCD(ctx, cfg, clusterProvider, infraSettings, repoSource, trustPEM); err != nil {
+			if err := c.bootstrapArgoCD(ctx, cfg, clusterProvider, infraSettings, repoSource, trustPEM, argoCDCfg); err != nil {
 				span.RecordError(err)
 				status.Send(ctx, status.NewUpdate(status.LevelError, "Failed to create the add-ons and Nebari Applications").
 					WithMetadata("error", err.Error()))
@@ -545,7 +549,7 @@ func argoCDRepository(src repository.Source) *argocd.Repository {
 // bootstrapArgoCD tells a freshly installed Argo CD what to install: the
 // cluster's values go on the cluster Secret, the add-ons Application is
 // applied, and the Nebari Application is created if the cluster has none.
-func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider, infraSettings cluster.InfraSettings, repoSource repository.Source, trustPEM string) error {
+func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider, infraSettings cluster.InfraSettings, repoSource repository.Source, trustPEM string, argoCDCfg argocd.Config) error {
 	tracer := otel.Tracer("nebari-infrastructure-core")
 	ctx, span := tracer.Start(ctx, "nic.bootstrapArgoCD")
 	defer span.End()
@@ -572,7 +576,8 @@ func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, 
 	}
 
 	params := argocd.BootstrapParams{
-		Namespace: argocd.DefaultConfig().Namespace,
+		Namespace: argoCDCfg.Namespace,
+		ArgoCD:    &argoCDCfg,
 		Cluster: argocd.ClusterValues{
 			Domain:                  cfg.Domain,
 			HTTPSPort:               infraSettings.HTTPSPort,
