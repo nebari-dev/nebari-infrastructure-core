@@ -4,7 +4,7 @@ This page says how a cluster and a pack show they meet the contract, and what ea
 
 ## States and conformance
 
-A promise is **built** when it exists on every supported target as its page describes. It is **conformance-tested** when its test passes on every supported target. Contract 1.0 requires every required promise to be both. Until the conformance suite exists, `built` rests on the behavior NIC ships today, and each page says what its test will prove.
+A promise is **built** when it exists on every supported target as its page describes. It is **conformance-tested** when its test passes on every supported target. A promise comes into force, and the [compatibility promise](compatibility.md) covers it, when it is both; until then it is on the roadmap, not in the contract. Contract 1.0 requires every required promise to be both. Until the conformance suite exists, `built` rests on the behavior NIC ships today, and each page says what its test will prove.
 
 ## The conformance suite
 
@@ -14,7 +14,7 @@ The suite will be a `pack_contract` group in NIC's user journey tests ([ADR-0017
 
 - Each promise page names its test.
 - The suite for each contract version is kept and runs against later releases, so a release cannot silently break an older promise.
-- A generic subset checks any pack chart (its Application syncs under `nebari-apps`, its routes answer behind SSO), so pack repositories can run it in their own CI.
+- A generic subset checks any pack chart (it installs, its routes answer behind SSO), so pack repositories can run it in their own CI.
 
 ## Cluster conformance
 
@@ -40,7 +40,6 @@ The contract covers a cluster only when NIC installs and manages every foundatio
 A pack stays inside the compatibility promise when it:
 
 - uses only interfaces that a promise page names, and nothing on the [do-not-rely-on list](../do-not-rely-on.md);
-- registers its Applications in the `nebari-apps` project;
 - declares the contract version it targets (see [Pack-declared contract version](versioning.md#pack-declared-contract-version));
 - lists every promise it uses in its README, marking the experimental ones;
 - tolerates keys and fields it does not know (for example new keys under `global.nebari`), because Micro versions add them;

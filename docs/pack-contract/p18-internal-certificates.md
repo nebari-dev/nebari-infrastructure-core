@@ -1,8 +1,10 @@
 ---
 promise: P18
 level: experimental
-state: planned
+state: built
+built: 2026-11-23
 bound_to: cert-manager
+conformance_test: pending
 changes:
   - date: 2026-11-19
     kind: founding
@@ -20,7 +22,7 @@ experimental
 
 ## State
 
-planned. #776 adds the private CA (a root CA and the `nebari-ca-issuer` ClusterIssuer) on self-signed clusters only, and limits it to names under the cluster's domain. #785 (PR #787) runs it on every certificate type and lets it sign in-cluster Service names; names under the cluster's domain stay limited to self-signed clusters, and every IP address is excluded. llm-serving-pack depends on this today through `selfsigned-issuer`, which Let's Encrypt clusters do not have (llm-serving-pack #234).
+built. NIC runs the private CA (a root CA and the `nebari-ca-issuer` ClusterIssuer) on every certificate type (#776, #787). Its root permits in-cluster Service names on every cluster and names under the cluster's domain on self-signed clusters only, and excludes every IP address. A cluster created between #776 and #787 keeps its root's older name constraints until the root is reissued, because cert-manager does not reissue a Certificate when only its `nameConstraints` change. llm-serving-pack still names `selfsigned-issuer`, which Let's Encrypt clusters do not have, and moves to `nebari-ca-issuer` (llm-serving-pack #234). Tracking issue: #785.
 
 ## Interface
 

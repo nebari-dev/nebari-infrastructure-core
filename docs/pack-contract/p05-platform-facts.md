@@ -19,7 +19,7 @@ stable
 
 ## State
 
-planned. Nothing provides these values today. NIC will write them from `config.yaml` into the GitOps repository on every `nic deploy`, the same way it already gives its own foundational Applications a value file from that repository, and a pack's Argo CD Application will load them as a value file. How a pack's Application references that file depends on how packs are installed (#670). The nebari-app library chart in nebari-operator will add helpers that consume the values (issue to be filed). The promise also depends on in-cluster resolution of `*.<domain>` on local (#769) and on the cluster CA being in the trust bundle in self-signed mode (#776). Tracking issue: to be filed when the contract is accepted.
+planned. Nothing provides these values today. They will be kept in the GitOps repository as a value file that a pack's Application loads. What writes that file is open: NIC could write it from `config.yaml` on every `nic deploy`, the way it already gives its own foundational Applications a value file, but [ADR-0024](https://github.com/nebari-dev/nebari-infrastructure-core/pull/805) proposes that NIC stop writing to the GitOps repository. How a pack's Application references the file depends on how packs are installed (#670). The nebari-app library chart in nebari-operator will add helpers that consume the values (nebari-operator #231). The in-cluster resolution of `*.<domain>` on local (#769) and the cluster CA in the trust bundle (#776, #787) that the promise depends on are built. Tracking issue: to be filed when the contract is accepted.
 
 ## Interface
 

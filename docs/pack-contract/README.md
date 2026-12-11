@@ -1,6 +1,6 @@
 # Pack platform contract
 
-This is the reference for what Nebari promises to software packs, and how those promises change over time. The decision behind it is [ADR-0023](../adr/0023-pack-platform-contract.md). The contract is proposed and open for feedback; nothing on these pages is a commitment until the ADR is accepted.
+This is the reference for what the Nebari platform promises to software packs, and how those promises change over time. The decision behind it is [ADR-0023](../adr/0023-pack-platform-contract.md). The platform owns this contract; it lives in the NIC repository until Nebari has a cross-cutting repository for it. What NIC itself promises about the clusters it builds is the separate, much smaller [NIC contract](../nic-contract/README.md). The contract is proposed and open for feedback; nothing on these pages is a commitment until the ADR is accepted.
 
 Contract version: `0.1.0` (proposed), versioned with [EffVer](policy/versioning.md). The contract is pre-1.0 while any required promise is not fully built. It becomes 1.0 when every required promise is built and its conformance test passes on every supported target.
 
@@ -22,20 +22,19 @@ Each promise page starts with YAML front matter that records its level, state, c
 
 ## Promises
 
-All eighteen are required for 1.0.
+All seventeen are required for 1.0. P8 is not used: the Argo CD project for packs is a NIC promise, [N1](../nic-contract/n01-argocd-project.md).
 
-**This is the 1.0 contract, and most of it is not built yet.** It lists every promise contract 1.0 will make, so pack authors and NIC maintainers work toward the same target. Most promises are still planned or partly built; the table shows the state of each. A promise's level says what it will be once built; its state says what holds now. A planned promise carries no guarantee, whatever its level, and its interface may change until it is built (see [Compatibility](policy/compatibility.md#what-is-not-covered)).
+**This is the roadmap to contract 1.0, not yet the contract.** It lists every promise contract 1.0 will make, so pack authors and maintainers work toward the same target. A promise comes into force, and the compatibility promise covers it, only when it is built and its conformance test passes on every supported target. No promise has a conformance test yet, so the contract starts empty and grows one promise at a time. A promise's level says what it will be once in force; its state says what exists today. Until a promise is in force it carries no guarantee, whatever its level, and its interface may change (see [Compatibility](policy/compatibility.md#what-is-not-covered)).
 
 | # | Promise | Level | State | Page |
 |---|---|---|---|---|
 | P1 | Routing, TLS, SSO and landing tile through NebariApp | stable | partly built | [P1](p01-nebariapp.md) |
 | P2 | Several NebariApps per pack | stable | planned | [P2](p02-several-nebariapps.md) |
 | P3 | Default storage class | stable | partly built | [P3](p03-default-storageclass.md) |
-| P4 | Postgres through CloudNativePG | stable | built | [P4](p04-cloudnativepg.md) |
+| P4 | Postgres through NebariApp | stable | planned | [P4](p04-postgres.md) |
 | P5 | Platform facts (`global.nebari` Helm values) | stable | planned | [P5](p05-platform-facts.md) |
 | P6 | Groups claim as full paths | stable | partly built | [P6](p06-groups-claim.md) |
-| P7 | Trust bundle | stable | partly built | [P7](p07-trust-bundle.md) |
-| P8 | Argo CD project for packs | stable | built | [P8](p08-argocd-project.md) |
+| P7 | Trust bundle | stable | built | [P7](p07-trust-bundle.md) |
 | P9 | Telemetry endpoint | stable | partly built | [P9](p09-telemetry.md) |
 | P10 | Machine clients | experimental | planned | [P10](p10-machine-clients.md) |
 | P11 | API clients with bearer tokens through the gateway | experimental | planned | [P11](p11-api-clients.md) |
@@ -45,7 +44,7 @@ All eighteen are required for 1.0.
 | P15 | GPU node label and taint | experimental | planned | [P15](p15-gpu-nodes.md) |
 | P16 | NetworkPolicy enforced | experimental | planned | [P16](p16-networkpolicy.md) |
 | P17 | Bucket binding | experimental | planned | [P17](p17-bucket-binding.md) |
-| P18 | Internal certificates | experimental | planned | [P18](p18-internal-certificates.md) |
+| P18 | Internal certificates | experimental | built | [P18](p18-internal-certificates.md) |
 
 Before 1.0, these known problems are fixed, each with a regression test: NebariApp `gateway: internal` points at a Gateway NIC never creates; llm-serving-pack names the `selfsigned-issuer` ClusterIssuer, which Let's Encrypt clusters do not have, and moves to the internal issuer (P18); the operator publishes an auth-enabled route before its SecurityPolicy is accepted (nebari-operator #152); the software pack template uses `project: default`, `gateway: internal` and a `clientSecretRef` that does not work; and the realm's bootstrap `admin` user collides with packs' own `admin` users.
 

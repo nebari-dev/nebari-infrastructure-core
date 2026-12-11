@@ -14,7 +14,7 @@ The contract is versioned with [EffVer](https://jacobtomlinson.dev/effver/), the
 
 While the contract is pre-1.0, EffVer collapses to `0.Macro.Micro`: any change that costs a pack author work bumps Macro. 1.0 is declared when every required promise is built and its conformance test passes on every supported target. After 1.0, a Macro bump would mean a stable promise broke outside the compatibility exceptions, and there is no plan for one.
 
-The [compatibility promise](compatibility.md) is what keeps Macro bumps rare: built stable promises do not change incompatibly except for the listed exceptions, whatever the version number. A [security exception](security.md) is versioned as a Micro change, even when it costs some packs work, so that fixes can ship on every supported line without colliding with newer version numbers; the advisory says what packs must do.
+The [compatibility promise](compatibility.md) is what keeps Macro bumps rare: stable promises in force do not change incompatibly except for the listed exceptions, whatever the version number. A [security exception](security.md) is versioned as a Micro change, even when it costs some packs work, so that fixes can ship on every supported line without colliding with newer version numbers; the advisory says what packs must do.
 
 ## Contract versions and releases
 

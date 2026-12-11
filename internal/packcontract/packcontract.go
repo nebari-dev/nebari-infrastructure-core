@@ -413,7 +413,7 @@ func checkConformance(fsys fs.FS, fm frontMatter, major int) []string {
 }
 
 // BoundPromises lists the promises whose interface is bound to one product,
-// as "P4: CloudNativePG", in page order. Pages it cannot read or parse are
+// as "P18: cert-manager", in page order. Pages it cannot read or parse are
 // skipped; Check reports them.
 func BoundPromises(fsys fs.FS) []string {
 	entries, err := fs.ReadDir(fsys, contractDir)

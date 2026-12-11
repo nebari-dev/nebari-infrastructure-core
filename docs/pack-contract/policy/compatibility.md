@@ -4,17 +4,17 @@ This page is the promise Nebari makes to pack authors about change. It follows t
 
 ## The promise
 
-A pack that uses only stable promises, and works on a cluster implementing some contract version, keeps working, unchanged, on every cluster implementing a later version. This holds before 1.0 as well: a stable promise is covered from the contract version in which it is built.
+A pack that uses only stable promises, and works on a cluster implementing some contract version, keeps working, unchanged, on every cluster implementing a later version. This holds before 1.0 as well: a stable promise is covered from the contract version in which it comes into force.
 
-A stable promise that is partly built is covered for the parts that are built. Its page lists what is still missing, and those parts are covered once they are built.
+A promise comes into force when it is built and its conformance test passes on every supported target (see [Conformance](conformance.md#states-and-conformance)). Until then its page is the roadmap for it: it says what the promise will be and what exists today, and the promise is not yet part of the contract. A partly built promise comes into force as a whole, once every part is built and tested.
 
 "Keeps working" means the interface the promise names (a CRD field, a ConfigMap key, a label, a class, a claim, an endpoint) keeps its meaning, and the behavior the promise page describes keeps holding on every supported target. It does not mean that anything outside the promise stays the same.
 
-Nothing in a built stable promise is removed or changed incompatibly, in any later contract version, except under the exceptions below. Deprecated parts stay, in their deprecated form (see [Deprecation](deprecation.md)).
+Nothing in a stable promise in force is removed or changed incompatibly, in any later contract version, except under the exceptions below. Deprecated parts stay, in their deprecated form (see [Deprecation](deprecation.md)).
 
 ## What is not covered
 
-- **Planned promises.** A promise whose state is `planned` carries no compatibility promise until it is built. Its intended interface may change before then.
+- **Promises not in force.** A promise that is planned or partly built, or built without a conformance test that passes on every supported target, carries no compatibility promise. Its interface may change before it comes into force.
 - **Experimental promises.** Experimental promises may change or be removed in any contract version, without notice (see [Deprecation](deprecation.md#changing-or-removing-experimental-promises)). Packs that use them do so at their own risk and say so in their README.
 - **Anything not in the contract.** Names, namespaces, Services, chart-generated resources and everything on the [do-not-rely-on list](../do-not-rely-on.md) can change in any release. Something that exists today is not promised unless a promise page says so.
 - **Provided but not promised.** Capabilities on the [provided-not-promised list](../provided-not-promised.md) can change or disappear on any target.
@@ -23,7 +23,7 @@ Nothing in a built stable promise is removed or changed incompatibly, in any lat
 
 ## Exceptions
 
-As with Go 1, the promise is not absolute. These are the only reasons a built stable promise may change incompatibly:
+As with Go 1, the promise is not absolute. These are the only reasons a stable promise in force may change incompatibly:
 
 - **Security.** A vulnerability in a promise, or in how Nebari implements it, may need a fix that breaks compatibility. The [security policy](security.md) governs these changes.
 - **Unspecified behavior.** A pack that depends on behavior the promise page does not describe may break when that behavior changes. If a promise page is silent on something, it is not promised.

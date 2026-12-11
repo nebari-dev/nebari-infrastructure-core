@@ -1,7 +1,7 @@
 ---
 promise: P7
 level: stable
-state: partly built
+state: built
 conformance_test: pending
 changes:
   - date: 2026-11-17
@@ -20,7 +20,7 @@ stable
 
 ## State
 
-partly built. The ConfigMap `nebari-trust-bundle` exists only when `trust_bundle` is set. There is no cluster CA yet: #776 adds one on self-signed clusters, and #785 runs it on every certificate type for internal certificates (P18). The contract requires the bundle on every cluster. data-science-pack uses it today.
+built. NIC installs trust-manager on every cluster, and the ConfigMap `nebari-trust-bundle` is projected into every namespace whether or not `trust_bundle` is set (#787). It holds the system roots, the cluster's root CA (#776, run on every certificate type by #787) and the organisation CA when `trust_bundle` is set. data-science-pack uses it today. Tracking issue: to be filed when the contract is accepted.
 
 ## Interface
 
@@ -41,8 +41,8 @@ ConfigMap `nebari-trust-bundle`, key `ca-certificates.crt`, in every opted-in na
 - AWS: No difference.
 - Azure: No difference.
 - Hetzner: No difference.
-- local (kind): In self-signed mode the cluster CA depends on #776.
-- existing: No difference in the promise. Today trust-manager is installed only when `trust_bundle` is set; it will be installed on every cluster.
+- local (kind): No difference.
+- existing: No difference.
 
 ## Conformance test
 
