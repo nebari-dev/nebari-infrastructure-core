@@ -31,6 +31,9 @@ cluster:
     sku_tier: Free
     private_cluster_enabled: false
 
+    # Let pods get Microsoft Entra tokens through a federated service account.
+    # workload_identity_enabled: true
+
     # Restrict API server access to specific CIDRs. [] means open.
     # authorized_ip_ranges:
     #   - 203.0.113.0/24
