@@ -2,7 +2,7 @@
 
 ## 12.1 Testing Levels
 
-NIC has four testing levels today, plus one (health) that is planned but not yet implemented:
+NIC has four testing levels today: unit, integration, deployment and user journey tests. The subsections after them (health levels, Software Pack black-box tests and pack contract conformance tests) are **proposed** and not implemented. Each is marked as proposed.
 
 ### Unit tests
 
@@ -34,9 +34,54 @@ NIC has four testing levels today, plus one (health) that is planned but not yet
 - **Skips, not failures**: an absent or unsupportable component skips with a reason naming what was missing and what stays unverified. TLS is never disabled to make a journey pass.
 - **Where they run**: the `Deploy & user journeys` job in `.github/workflows/ci.yml` after the platform is deployed to Kind, and every provider job in `.github/workflows/deployment-tests.yml`. Both go through the shared `.github/actions/run-user-journeys` composite action, so CI and the deployment tests cannot drift apart. The library's unit tests run in their own `Journey library tests` job on every push and PR, with no cluster involved. Playwright traces, videos and screenshots upload as artifacts on failure, with deliberately short retention.
 
-### Health tests (planned)
+### Health levels (proposed)
 
-- **Status**: Not implemented. A future `nic health check` subcommand and a corresponding test harness are planned but no code exists today (no `cmd/nic/health.go`, no `tests/health/`, no scheduled workflow). When referenced elsewhere, treat as roadmap.
+- **Status**: Proposed. There is no shared definition of "healthy" today. Readiness is decided in two places with different rules: the deploy action's wait step, and the journey smoke test (`test_smoke.py`), which checks Argo CD Applications labelled `app.kubernetes.io/part-of=nebari-foundational`. Argo CD also has no health check for the NebariApp resource, so a NebariApp that fails to reconcile can show as Healthy ([#702](https://github.com/nebari-dev/nebari-infrastructure-core/issues/702)).
+- **Proposal**: one definition per level, implemented once and reused by CI, the journeys and administrators. A level is checked only after the level below it passes, and a failure names the level that failed.
+- **Source**: this proposal comes from the Nebari QA audit ("Nebari Test Strategy Part 2", December 2026). Facts below marked † come from that audit and are not verifiable from this repository, because they concern other repositories (`deploy-nebari-action`, `add-software-pack`, `nebari-operator`, the Software Packs).
+
+| Level | Question | Pass criteria | Owner (implements the check) | Tested by | Today |
+|-------|----------|---------------|------------------------------|-----------|-------|
+| H0 | Does the cluster answer? | API server responds; every node is Ready | `deploy-nebari-action` | The action's wait step | Covered by the action † |
+| H1 | Is the foundational software running? | Every `nebari-foundational` Application is Synced and Healthy; no pod is in CrashLoopBackOff or an image-pull error | NIC: one function shared by the deploy action and the smoke test | `test_smoke.py` | Partial: Applications are checked; the pod-state check and the shared function do not exist |
+| H2 | Can users reach the platform? | The gateway serves a valid certificate for the domain; Keycloak OIDC discovery answers; the landing page returns 200 | NIC user journeys | `test_tls.py`, `test_identity.py` | Partial: certificate and Keycloak sign-in are checked; OIDC discovery is not tested explicitly; the landing page is not checked |
+| H3 | Is a pack installed? | The pack's Application is Synced at the expected revision and Healthy; its NebariApp is `Ready=True` with `RoutingReady`, `TLSReady` and `AuthReady` | The `add-software-pack` action; an Argo CD health check once [#702](https://github.com/nebari-dev/nebari-infrastructure-core/issues/702) is resolved | Each pack's CI, through `add-software-pack` | Partial: the action waits for NebariApp Ready † |
+| H4 | Does the pack work? | Defined by the pack, for example its main route returns 200 behind SSO | Each pack | The pack's black-box suite (see below) | Not defined by most packs |
+
+Packs define only H4. H0–H3 come from shared code, so packs do not reimplement them.
+
+A `nic health check` subcommand is planned, not implemented: no code exists (no `cmd/nic/health.go`, no `tests/health/`, no scheduled workflow). When it is referenced elsewhere, treat it as roadmap. If it is built, it should report against these levels.
+
+### Software Pack black-box tests (proposed)
+
+- **Status**: Proposed. This extends the user journey input rule above to Software Pack test suites. Most packs do not follow it today; some port-forward to services or read the Keycloak admin password †.
+- **Required input**: `KUBECONFIG`. Optional: `NEBARI_TEST_USER` and `NEBARI_TEST_PASSWORD`, for shared clusters where the suite may not create users.
+- **Discovered from the cluster**: the domain and the OIDC issuer URL come from `nic outputs` today. The gateway CA is not exposed by `nic outputs` yet; the code names the gateway trust anchor from [#447](https://github.com/nebari-dev/nebari-infrastructure-core/issues/447) (now closed) as the next field to add. Later, these values may also come from platform values that the pack contract proposes (see below).
+- **Not allowed**: port-forwards, Keycloak admin credentials, or relying on the Keycloak Service host or admin Secrets. Test users come from a shared helper: the one the journeys already use (`nebari_journeys.keycloak`), published as a package that packs can install.
+- **Portability**: the same command works in CI, on a laptop with Kind, and against a shared cluster.
+- **Target CI shape for a pack**, in order, each step running only if the one before it passed:
+  1. `deploy-nebari-action` creates the cluster and deploys Nebari.
+  2. Shared validation of H0–H2.
+  3. `add-software-pack` installs the pack at the PR commit.
+  4. H3 (shared).
+  5. H4 (pack-defined).
+  6. The pack's black-box tests.
+  7. Teardown: the action's post step destroys the cluster, even on failure.
+
+  The pack writes only H4 and its black-box tests; everything else is shared.
+
+### Pack contract conformance tests (proposed)
+
+- **Status**: Proposed. Not implemented. The pack platform contract is defined in ADR-0023, proposed in [PR #781](https://github.com/nebari-dev/nebari-infrastructure-core/pull/781). **That PR is an open draft and is not merged**: the contract, its promises and their numbering may still change, and none of it is implemented functionality.
+- **Proposal**: each stable promise in the contract gets a conformance test that runs on every cluster provider (`aws`, `azure`, `hetzner`, `local`, `existing`).
+
+| What is tested | Where | Why |
+|----------------|-------|-----|
+| Operator mechanics: reconcile, conditions, SecurityPolicy and HTTPRoute shape, which users can and cannot access each route | `nebari-operator`'s own e2e suite (exists †) | Fast feedback on operator PRs, without NIC |
+| Each promise as a pack sees it | A `pack_contract` group in the NIC user journeys | Storage, the trust bundle and the Argo CD project are provided by NIC, not the operator |
+| A generic subset: the pack's Application syncs, its routes answer behind SSO | Each pack's CI, calling the subset NIC publishes | Packs reuse it instead of copying it |
+
+The overlap between the operator e2e and the NIC journeys is intended: one tests the mechanics in isolation, the other tests the promise on a real Nebari. Existing journeys already exercise parts of what the contract proposes (`test_internal_certificates.py`, `test_storage.py`, `test_tls.py`); they will be mapped to promises once the contract is merged.
 
 ## 12.2 Test Coverage Targets
 
@@ -101,6 +146,22 @@ The deployment tests depend on setup that lives in repo settings and sibling rep
 - **Environments**: `aws` (`AWS_ROLE_ARN`, assumed via OIDC, `us-west-2`), `azure` (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, via OIDC), `hetzner` (`HETZNER_TOKEN`). The cloud environments are where approval gates (required reviewers) belong, so that runs against real cloud accounts need a human click.
 - **Certificates**: all cloud fixtures use the Let's Encrypt staging endpoint, so CI never consumes production ACME rate limits.
 
+### Software Pack release gate (proposed)
+
+- **Status**: Proposed. No workflow exists. The release run of `deployment-tests.yml` verifies NIC and the foundational software only; nothing runs Software Packs against a new NIC release before it ships.
+- **Proposal**: a workflow (working name `pack-compat.yml`) runs on each NIC release candidate. It builds a pack × provider matrix; each cell deploys with the candidate binary, installs the pack's latest release with `add-software-pack`, and runs that pack's black-box tests.
+- **Precondition**: a pack can join the gate only once its black-box tests follow the input rule in 12.1, so they can be called from outside the pack's own repository.
+
+Tiers are assigned by criteria, not by name, so new packs fit without changing this document. Packs that are not officially supported are outside the gate.
+
+| Tier | Criteria | Runs | Blocks the release? |
+|------|----------|------|---------------------|
+| T1 | Officially supported, beta maturity, and designated release-critical by the maintainers | Every release candidate, on `local` and one cloud provider | Yes |
+| T2 | Other officially supported packs at beta maturity | Every release candidate, on `local` only | Yes, unless the pack owner signs a waiver |
+| T3 | Alpha and experimental packs | Nightly, against NIC `main` | No; failures are reported to the pack owner |
+
+A pack changes tier when its maturity or its release-critical designation changes. Where T1 designations and T2 waiver approvals are recorded, and who approves them, is not decided yet and needs team agreement.
+
 ## 12.5 Local Development Loop
 
 - `make build` - compile the binary
@@ -140,9 +201,34 @@ A few representative cases:
 - `nic deploy -f examples/existing-config.yaml`
 - Expect: no infrastructure provisioning, just the GitOps bootstrap + foundational app rollout against the kubeconfig in the config.
 
+**Upgrade and adoption scenarios (proposed, not automated):**
+
+In-place upgrades (running `nic deploy` with a newer release against an existing cluster) have no automated test today.
+
+| ID | Scenario | Expected |
+|----|----------|----------|
+| UP-01 | Deploy NIC N-1 (the previous minor release) with the T1 packs, write test data (a file in a user volume and a row in the pack's CloudNativePG database), then `nic deploy` with N | All Applications Healthy, packs reachable, test data kept, the same users can sign in |
+| UP-02 | UP-01, then the full user journey suite and the T1 black-box tests | Same results as a fresh deployment of N |
+| UP-03 | Upgrade only the operator, N-1 to N, with NIC unchanged and existing NebariApps in place | Routes, TLS and SSO unchanged: the same users can and cannot access each route before and after |
+| UP-04 | Upgrade a pack from N-1 to N on the same NIC | Data kept, NebariApp Ready |
+| EX-01 | `existing` provider on a cluster with no default StorageClass | `nic deploy` stops with a clear message (requires a proposed preflight check) |
+| EX-02 | `existing` provider on a cluster whose CloudNativePG CRDs are outside the supported versions | A clear preflight error (requires a proposed preflight check) |
+
+Run UP-01 and UP-02 on `local` at each release candidate first; add cloud providers once those runs are stable.
+
 ## 12.7 Future Work
 
 - Wire integration tests into CI (likely as a separate, slower workflow with a manual trigger).
 - Run the deployment tests on a schedule (nightly or weekly) in addition to releases and manual dispatch.
 - Implement the `nic health check` subcommand and a paired test harness.
 - Add Hetzner-specific integration tests (LocalStack analogue does not exist; may require recorded HTTP fixtures against the Hetzner Cloud API).
+
+Proposed order for the Software Pack work (12.1, 12.4, 12.6). Step 1 is a prerequisite for the rest:
+
+1. Agree on the health levels and the black-box input rule.
+2. Bring the software pack template's CI to the target shape, so new packs start from it. This work lives in the template repository.
+3. Move the T1 packs' tests to the black-box input rule.
+4. Add conformance tests for the stable, already-built promises, once the pack contract ([PR #781](https://github.com/nebari-dev/nebari-infrastructure-core/pull/781), an open draft) is merged.
+5. Add the release gate for T1 packs.
+6. Add the upgrade tests UP-01 and UP-02.
+7. Add the remaining conformance tests as each promise is built.
