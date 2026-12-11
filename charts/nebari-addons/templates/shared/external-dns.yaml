@@ -1,7 +1,13 @@
 {{- /*
-Creates the DNS records for the hostnames Nebari serves, and removes them when
-the hostnames go away. It reads the hostnames from the HTTPRoutes on the
-gateway, and the address from the gateway itself.
+Creates two DNS records for the cluster, its domain and a wildcard under it,
+both pointing at the gateway's load balancer, and removes them when the gateway
+goes away. Every app's hostname resolves from the start, so nobody looking up a
+new app's hostname before its record exists gets a "does not exist" answer that
+resolvers then keep for the zone's negative cache time.
+
+It reads the two names from the external-dns.alpha.kubernetes.io/hostname
+annotation on the gateway's Service, which NIC adds to the load balancer
+annotations it hands to Nebari. Only Services with that annotation get records.
 
 One filter decides where it works. It is a regular expression made of the
 zone's name and the cluster's domain. external-dns uses the same filter twice:
@@ -27,7 +33,7 @@ CreateNamespace, which would make its sync more than one step.
 {{- $user := index .Values "external-dns" }}
 {{- $provider := dig "provider" "name" ($dns.provider | default "") $user }}
 {{- $values := dict
-      "sources" (list "gateway-httproute")
+      "sources" (list "service")
       "policy" "sync"
       "registry" "txt"
       "triggerLoopOnEvent" true
@@ -38,7 +44,9 @@ CreateNamespace, which would make its sync more than one step.
 {{- if ne $dns.domain $dns.zoneName }}
 {{- $filter = printf "^%s$|%s" (regexQuoteMeta $dns.zoneName) $filter }}
 {{- end }}
-{{- $_ := set $values "extraArgs" (list (printf "--regex-domain-filter=%s" $filter)) }}
+{{- /* Some DNS providers do not accept "*" inside a TXT record's name, which
+the ownership record of the wildcard would have. */ -}}
+{{- $_ := set $values "extraArgs" (list (printf "--regex-domain-filter=%s" $filter) "--txt-wildcard-replacement=wildcard") }}
 {{- end }}
 {{- with ($infra.clusterName | default $dns.domain) }}{{ $_ := set $values "txtOwnerId" . }}{{ end }}
 {{- if eq $provider "cloudflare" }}
