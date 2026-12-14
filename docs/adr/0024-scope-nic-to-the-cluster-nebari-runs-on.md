@@ -91,7 +91,7 @@ The workflow of deploying a cluster via NIC to run Nebari on top of it would loo
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/adr-0024-architecture-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../assets/adr-0024-architecture-light.png">
-  <img alt="How a deployment works. NIC creates the infrastructure, writes the infra outputs and installs Argo CD once. Argo CD pulls the charts and syncs the user repo, and installs the software packs, Nebari and the add-ons. Fill colours show who owns each part: NIC, Nebari, pack authors or the user. Dotted areas show who manages it on the cluster: NIC, the user, or NIC unless the user overrides it" src="../assets/adr-0024-architecture-light.png">
+  <img alt="How a deployment works. NIC creates the infrastructure, installs Argo CD once, and on every deploy writes the add-ons Application and the cluster values on Argo CD's cluster Secret. The cluster values configure Nebari. Argo CD pulls the charts and syncs the user repo, and installs the software packs, Nebari and the add-ons. Fill colours show who owns each part: NIC, Nebari, pack authors or the user. Dotted areas show who manages it on the cluster: NIC, the user, or NIC unless the user overrides it" src="../assets/adr-0024-architecture-light.png">
 </picture>
 
 Every chart is published to an OCI registry and lives in one of three places:
@@ -232,7 +232,7 @@ spec:
     name: in-cluster
 ```
 
-Overrides go in one section per chart (`nebari-base`, `nebari-controllers` and `nebari`), and the wrapper rejects sections it does not know, so a misplaced key results in an error instead of being silently ignored. Cluster values are not part of this file, as the wrapper reads them from the cluster Secret.
+Overrides go in one section per chart (`nebari-base`, `nebari-controllers` and `nebari`), and the wrapper rejects sections it does not know, so a misplaced key results in an error instead of being silently ignored. Cluster values are not part of this file, as the wrapper reads them from the cluster Secret. The wrapper merges each section over the values it builds from the Secret, so a value set here always wins. Maps are merged key by key, and any other value, including a list, replaces the one underneath, so users who set `tolerations` give the whole list. A value set to `false`, an empty string or `0` replaces the one underneath too, so users can turn off something the cluster turned on.
 
 To make it easier to get started, a new `nic app` command prints this file so users can commit it to their repo, similar to `flux install --export`:
 
@@ -280,7 +280,7 @@ There is no list of add-ons in `config.yaml`, as the infra already knows whether
 
 There will always be a setting nobody exposed yet. Today that means a hand patch that the next deploy reverts, so teams hold deploys until NIC ships the option. With the add-ons applied via Argo CD, NIC sets each add-on up and users can change any part of it from `values/addons.yaml` in their repo. NIC never touches this file, and what it says always wins over what NIC sets:
 
-- Any value of the upstream chart, which is merged with the values NIC sets.
+- Any value of the upstream chart. It is merged over the values NIC sets with the same rules as the Nebari overrides (see [Delivery](#delivery)): maps key by key, while lists and every other value, `false` included, replace what NIC set.
 - The version of the upstream chart, with `chartVersion`. NIC warns on deploy when a pinned version differs from the one it was tested with, as the add-on then stops following NIC releases.
 - Whether the add-on is installed, with `enabled`. This is how users run their own external-dns, or enable the GPU Operator when the `infra` value left it off.
 
