@@ -6,6 +6,13 @@ crds:
 # by chart default, pinned explicitly because the Bundle depends on it.
 defaultPackage:
   enabled: true
+# The CA package is versioned apart from the chart. 20250419-deb12u2.1 drops
+# the compromised emSign ECC Root CA - G3 and AAA Certificate Services roots
+# (eMudhra) that the chart's default 20230311-deb12u1.x still trusts. This
+# bundle is copied into every namespace, so a bump changes every pod's roots.
+defaultPackageImage:
+  repository: quay.io/jetstack/trust-pkg-debian-bookworm
+  tag: "20250419-deb12u2.1"
 app:
   trust:
     namespace: cert-manager
