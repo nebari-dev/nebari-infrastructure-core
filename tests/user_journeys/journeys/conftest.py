@@ -320,7 +320,12 @@ def scratch_namespace(cluster, request):
         if request.config.getoption("--keep-namespace"):
             print(f"--keep-namespace set; leaving {ns.name} in place")
         else:
-            ns.delete()
+            unreclaimed = ns.delete()
+            if unreclaimed:
+                print(
+                    f"could not set these volumes to be deleted with {ns.name}, "
+                    f"so they may be left behind: {', '.join(unreclaimed)}"
+                )
 
 
 @pytest.fixture(scope="session")
