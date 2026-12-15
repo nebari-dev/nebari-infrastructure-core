@@ -31,6 +31,7 @@ const (
 	// for the current version when bumping. A bump also means re-checking
 	// chartOperandTolerations and chartNFDWorkerTolerations against the new
 	// chart's values.yaml: they restate its default toleration lists.
+	// renovate: datasource=helm depName=gpu-operator registryUrl=https://helm.ngc.nvidia.com/nvidia
 	gpuOperatorChartVersion   = "v26.3.2"
 	gpuOperatorNamespace      = "gpu-operator"
 	gpuOperatorReleaseName    = "gpu-operator"

@@ -42,6 +42,7 @@ const (
 	// the new Longhorn serves.
 	// v1.11.2 (released 2026-05-05) includes the (*Controller).Snapshot
 	// nil-pointer panic fix from longhorn/longhorn#12081.
+	// renovate: datasource=helm depName=longhorn registryUrl=https://charts.longhorn.io
 	ChartVersion = "1.11.2"
 
 	chartRepoName = "longhorn"
