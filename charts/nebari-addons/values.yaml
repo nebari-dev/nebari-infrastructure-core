@@ -1,0 +1,57 @@
+# What NIC knows about the cluster it created. NIC writes this block on the
+# nebari-addons Application at every deploy. It decides which add-ons are
+# installed and gives them the values that come from the infrastructure. It is
+# not meant to be set by hand: use the add-on sections below instead.
+infra: {}
+#  provider: aws
+#  clusterName: my-nebari
+#  region: us-west-2
+#  kubernetesVersion: "1.34"
+#  vpcId: vpc-0123456789abcdef0
+#  loadBalancerController: true
+#  clusterAutoscaler: true
+#  ebs:
+#    type: gp3
+#  efs:
+#    id: fs-0123456789abcdef0
+#  argocd:
+#    chartVersion: 9.7.1
+#    values: {}
+#  dns:
+#    provider: cloudflare
+#    zoneName: example.com
+#    domain: nebari.example.com
+#  gpu:
+#    enabled: true
+#    # Tolerations for the taints the GPU node groups add to NIC's own.
+#    tolerations: []
+
+# The Argo CD project and cluster the add-on Applications belong to.
+project: default
+destination:
+  name: in-cluster
+
+# One section per add-on. Each takes:
+#   enabled       true or false installs or removes the add-on whatever the
+#                 infrastructure says. Left out, the infrastructure decides.
+#   chartVersion  a version of the upstream chart other than the tested one.
+#   anything else is a value of the upstream chart and wins over what NIC sets.
+# Turning an add-on off removes its Application and what it installed. The
+# load balancer controller is the exception: it keeps running, because removing
+# it while load balancers exist would orphan them.
+aws-load-balancer-controller: {}
+cluster-autoscaler: {}
+gpu-operator: {}
+external-dns: {}
+# Argo CD itself. Turning it off leaves it running, at the version it has.
+argocd: {}
+
+# The StorageClasses have no upstream chart. Their sections take:
+#   enabled     as above.
+#   name        the name of the class.
+#   parameters  parameters of the class, which win over what NIC sets.
+#   default     for the EBS class, whether it is the cluster's default class.
+# Turning a class off stops managing it and leaves it in the cluster, since
+# volumes refer to it.
+ebs-storage-class: {}
+efs-storage-class: {}

@@ -1,0 +1,38 @@
+{{- /*
+Argo CD managing itself. NIC installs Argo CD once, with Helm, because
+something has to exist before anything can be an Application. From then on this
+Application keeps it at the chart version below, with the values NIC installed
+it with. So a new NIC release moves Argo CD forward, and `argocd.chartVersion`
+in the cluster's repository moves it without NIC, for a security fix.
+
+The release name and the values are the ones of NIC's install, so taking it
+over changes nothing.
+
+The chart's secret-init hook is turned off. The Redis Secret it creates exists
+since the first install, and a hook would make the sync more than one step.
+
+Turning this add-on off removes the Application and leaves Argo CD running.
+Nothing here can remove Argo CD.
+*/ -}}
+{{- $argocd := .Values.infra.argocd | default dict }}
+{{- if include "nebari-addons.enabled" (dict "root" $ "name" "argocd" "default" $argocd.chartVersion) }}
+{{- $user := index .Values "argocd" }}
+{{- if not ($user.chartVersion | default $argocd.chartVersion) }}
+{{- fail "argocd is enabled but its chart version is not set. NIC sets it from infra.argocd.chartVersion. Set argocd.chartVersion to manage Argo CD without it." }}
+{{- end }}
+{{- $values := mergeOverwrite (deepCopy ($argocd.values | default dict)) (dict "redisSecretInit" (dict "enabled" false)) }}
+{{- include "nebari-addons.application" (dict
+      "root" $
+      "name" "argocd"
+      "reason" "infra.argocd.chartVersion is set"
+      "namespace" ($argocd.namespace | default "argocd")
+      "repoURL" "https://argoproj.github.io/argo-helm"
+      "chart" "argo-cd"
+      "version" $argocd.chartVersion
+      "values" $values
+      "keepOnRemoval" true
+      "ignoreDifferences" (list
+        (dict "kind" "Secret" "name" "argocd-secret" "namespace" ($argocd.namespace | default "argocd") "jsonPointers" (list "/data"))
+      )
+) }}
+{{- end }}

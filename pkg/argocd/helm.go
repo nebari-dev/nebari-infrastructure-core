@@ -23,19 +23,13 @@ const (
 	versionUnknown = "unknown"
 )
 
-// shouldSkipUpgrade determines if a Helm upgrade can be skipped because
-// the installed release already matches the target version and is healthy.
-// Returns false if the release is in a failed or pending state, even if versions match.
-func shouldSkipUpgrade(current *release.Release, targetVersion string) bool {
-	if current == nil || current.Chart == nil || current.Chart.Metadata == nil {
-		return false
-	}
-	// Only skip if the release is deployed successfully - if it's in a failed
-	// or pending state, we should retry even if the version matches
-	if current.Info == nil || current.Info.Status != release.StatusDeployed {
-		return false
-	}
-	return current.Chart.Metadata.Version == targetVersion
+// isInstalled reports whether a Helm release of Argo CD is deployed. NIC only
+// installs Argo CD on a cluster that does not have it. After that Argo CD keeps
+// itself at the version the add-ons chart asks for (the argocd add-on), so a
+// deployed release is left alone whatever its version. A failed or pending
+// release is not installed, and NIC tries again.
+func isInstalled(current *release.Release) bool {
+	return current != nil && current.Info != nil && current.Info.Status == release.StatusDeployed
 }
 
 // getCurrentVersion safely extracts the chart version from a Helm release.
@@ -94,17 +88,14 @@ func InstallHelm(ctx context.Context, kubeconfigBytes []byte, config Config) err
 	if releases, err := histClient.Run(config.ReleaseName); err == nil && len(releases) > 0 {
 		// Release exists - check if upgrade is actually needed
 		current := releases[0]
-		if shouldSkipUpgrade(current, config.Version) {
-			// Note: This comparison only checks the chart version. Changes to DefaultConfig() values
-			// (like Helm configuration parameters) will NOT trigger an upgrade unless the version is bumped.
-			// To apply updated values, increment the version in DefaultConfig().
-			status.Send(ctx, status.NewUpdate(status.LevelInfo, "Argo CD already up to date, skipping").
+		if isInstalled(current) {
+			status.Send(ctx, status.NewUpdate(status.LevelInfo, "Argo CD is already installed, leaving it to manage itself").
 				WithResource("argocd").
 				WithAction("up-to-date").
-				WithMetadata("version", config.Version))
+				WithMetadata("installed_version", getCurrentVersion(current)))
 			return nil
 		}
-		status.Send(ctx, status.NewUpdate(status.LevelInfo, "Argo CD already installed, upgrading").
+		status.Send(ctx, status.NewUpdate(status.LevelInfo, "The Argo CD release is not deployed, installing it again").
 			WithResource("argocd").
 			WithAction("upgrading").
 			WithMetadata("current_version", getCurrentVersion(current)).

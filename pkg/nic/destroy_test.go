@@ -5,6 +5,12 @@ import (
 	"errors"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/registry"
@@ -106,6 +112,45 @@ func TestDestroyForceStillReturnsError(t *testing.T) {
 			}
 			if !errors.Is(err, tt.destroyErr) {
 				t.Errorf("Destroy() error = %v, want it to wrap %v", err, tt.destroyErr)
+			}
+		})
+	}
+}
+
+func TestDeleteAllGateways(t *testing.T) {
+	gateway := func(namespace, name string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"})
+		u.SetNamespace(namespace)
+		u.SetName(name)
+		return u
+	}
+	tests := []struct {
+		name     string
+		gateways []runtime.Object
+	}{
+		{name: "no gateways"},
+		{name: "the Nebari gateway", gateways: []runtime.Object{gateway("envoy-gateway-system", "nebari-gateway")}},
+		{name: "gateways in several namespaces", gateways: []runtime.Object{
+			gateway("envoy-gateway-system", "nebari-gateway"),
+			gateway("team-a", "their-own"),
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+				map[schema.GroupVersionResource]string{gatewayResource: "GatewayList"}, tt.gateways...)
+
+			if err := deleteAllGateways(ctx, client); err != nil {
+				t.Fatalf("deleteAllGateways() error = %v", err)
+			}
+			left, err := client.Resource(gatewayResource).List(ctx, metav1.ListOptions{})
+			if err != nil {
+				t.Fatalf("list gateways: %v", err)
+			}
+			if len(left.Items) != 0 {
+				t.Errorf("%d gateways left, want 0", len(left.Items))
 			}
 		})
 	}

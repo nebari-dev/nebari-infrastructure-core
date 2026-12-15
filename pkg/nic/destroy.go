@@ -10,12 +10,16 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/argocd"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
 	repositorylocal "github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/repository/local"
-	"github.com/nebari-dev/nebari-infrastructure-core/pkg/registry"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/status"
 )
 
@@ -57,15 +61,13 @@ type DestroyOptions struct {
 	Confirm func(ctx context.Context, summary DestroySummary) error
 }
 
-// Destroy tears down the cluster described by cfg and cleans up any DNS
-// records provisioned alongside it. The caller owns any confirmation
-// prompt via opts.Confirm; Destroy assumes consent has already been
-// granted by the time it is invoked.
+// Destroy tears down the cluster described by cfg. The caller owns any
+// confirmation prompt via opts.Confirm; Destroy assumes consent has already
+// been granted by the time it is invoked.
 //
-// When cfg.DNS is set, DNS records are cleaned up before the cluster is
-// torn down. DNS cleanup failures are logged but do not abort the destroy,
-// since orphaned DNS records are cheaper to fix manually than a
-// half-destroyed cluster. Provider errors abort the run unless Force is
+// NIC does not delete DNS records. external-dns created them and removes them
+// when the Gateways they point at are deleted, which Destroy does before the
+// cluster is torn down. Provider errors abort the run unless Force is
 // true, in which case they are logged, execution continues, and the error
 // is still returned at the end so a partial teardown never looks clean.
 func (c *Client) Destroy(ctx context.Context, cfg *config.NebariConfig, opts DestroyOptions) error {
@@ -127,26 +129,33 @@ func (c *Client) Destroy(ctx context.Context, cfg *config.NebariConfig, opts Des
 	// running that could recreate resources. A reachable cluster that cannot
 	// be suspended aborts the destroy unless Force is set. This runs first
 	// because it is the most failure-prone fatal step: aborting here leaves
-	// everything, including DNS records, intact.
+	// everything intact.
 	if !opts.DryRun {
-		if kubeconfigBytes, kcErr := clusterProvider.GetKubeconfig(ctx, cfg.ProjectName, cfg.Cluster); kcErr != nil {
+		kubeconfigBytes, kcErr := clusterProvider.GetKubeconfig(ctx, cfg.ProjectName, cfg.Cluster)
+		if kcErr != nil {
 			status.Send(ctx, status.NewUpdate(status.LevelWarning, fmt.Sprintf("Cluster unreachable; skipping Argo CD suspension: %v", kcErr)).
 				WithResource("argocd").WithAction("suspending"))
-		} else if err := argocd.SuspendReconciliation(ctx, kubeconfigBytes); err != nil {
-			span.RecordError(err)
-			if !opts.Force {
-				return fmt.Errorf("suspend Argo CD reconciliation: %w", err)
+		} else {
+			if err := argocd.SuspendReconciliation(ctx, kubeconfigBytes); err != nil {
+				span.RecordError(err)
+				if !opts.Force {
+					return fmt.Errorf("suspend Argo CD reconciliation: %w", err)
+				}
+				status.Send(ctx, status.NewUpdate(status.LevelWarning, fmt.Sprintf("Failed to suspend Argo CD reconciliation, continuing with --force; deleted resources may be recreated during teardown: %v", err)).
+					WithResource("argocd").WithAction("suspending"))
 			}
-			status.Send(ctx, status.NewUpdate(status.LevelWarning, fmt.Sprintf("Failed to suspend Argo CD reconciliation, continuing with --force; deleted resources may be recreated during teardown: %v", err)).
-				WithResource("argocd").WithAction("suspending"))
-		}
-	}
 
-	if cfg.DNS != nil {
-		if err := c.destroyDNS(ctx, cfg, reg, opts.DryRun); err != nil {
-			status.Send(ctx, status.NewUpdate(status.LevelWarning, "Failed to clean up DNS records").
-				WithMetadata("error", err.Error()))
-			status.Warning(ctx, "You may need to manually remove DNS records from your provider")
+			// Delete the Gateways, so what was created for them goes away while
+			// the cluster still runs: external-dns removes the DNS records and
+			// the load balancer is released. NIC does not wait for either. A
+			// failure is warned about and never fails the teardown. A record
+			// left behind costs nothing, and each provider's own teardown
+			// handles the load balancers it has to.
+			if err := deleteGateways(ctx, kubeconfigBytes); err != nil {
+				span.RecordError(err)
+				status.Send(ctx, status.NewUpdate(status.LevelWarning, fmt.Sprintf("Failed to delete the Gateways, continuing; DNS records may be left behind: %v", err)).
+					WithResource("gateway").WithAction("deleting"))
+			}
 		}
 	}
 
@@ -239,32 +248,60 @@ func reportRetainedGitOpsDir(ctx context.Context, cfg *config.NebariConfig) {
 		WithMetadata("path", localPath))
 }
 
-// destroyDNS removes DNS records associated with the cluster's domain.
-// Split from Destroy so failures here can be warned about without aborting
-// the cluster teardown.
-func (c *Client) destroyDNS(ctx context.Context, cfg *config.NebariConfig, reg *registry.Registry, dryRun bool) error {
-	if dryRun {
-		status.Send(ctx, status.NewUpdate(status.LevelInfo, "Would clean up DNS records (dry-run)").
-			WithMetadata("provider", cfg.DNS.ProviderName()).
-			WithMetadata("domain", cfg.Domain))
+// gatewayResource is the Gateway API's Gateway.
+var gatewayResource = schema.GroupVersionResource{
+	Group:    "gateway.networking.k8s.io",
+	Version:  "v1",
+	Resource: "gateways",
+}
+
+// deleteGateways deletes every Gateway in the cluster.
+func deleteGateways(ctx context.Context, kubeconfig []byte) error {
+	restConfig, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	if err != nil {
+		return fmt.Errorf("parse kubeconfig: %w", err)
+	}
+	client, err := dynamic.NewForConfig(restConfig)
+	if err != nil {
+		return fmt.Errorf("build kubernetes client: %w", err)
+	}
+	return deleteAllGateways(ctx, client)
+}
+
+// deleteAllGateways runs the deletion against a pre-built client. A cluster
+// without the Gateway API has nothing to delete.
+func deleteAllGateways(ctx context.Context, client dynamic.Interface) error {
+	tracer := otel.Tracer("nebari-infrastructure-core")
+	ctx, span := tracer.Start(ctx, "nic.deleteAllGateways")
+	defer span.End()
+
+	gateways, err := client.Resource(gatewayResource).List(ctx, metav1.ListOptions{})
+	if apierrors.IsNotFound(err) {
+		span.SetAttributes(attribute.Int("gateways_deleted", 0))
 		return nil
 	}
-
-	dnsProvider, err := reg.DNSProviders.Get(ctx, cfg.DNS.ProviderName())
 	if err != nil {
-		return err
-	}
-	status.Send(ctx, status.NewUpdate(status.LevelProgress, "Cleaning up DNS records").
-		WithResource("dns").
-		WithAction("destroying").
-		WithMetadata("provider", cfg.DNS.ProviderName()).
-		WithMetadata("domain", cfg.Domain))
-
-	if err := dnsProvider.DestroyRecords(ctx, cfg.Domain, cfg.DNS.ProviderConfig()); err != nil {
-		return err
+		span.RecordError(err)
+		return fmt.Errorf("list Gateways: %w", err)
 	}
 
-	status.Send(ctx, status.NewUpdate(status.LevelSuccess, "DNS records cleaned up successfully").
-		WithMetadata("domain", cfg.Domain))
+	var errs []error
+	deleted := 0
+	for _, gateway := range gateways.Items {
+		namespace, name := gateway.GetNamespace(), gateway.GetName()
+		err := client.Resource(gatewayResource).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("delete Gateway %s/%s: %w", namespace, name, err))
+			continue
+		}
+		deleted++
+		status.Send(ctx, status.NewUpdate(status.LevelInfo, fmt.Sprintf("Deleted Gateway %s/%s", namespace, name)).
+			WithResource("gateway").WithAction("deleting"))
+	}
+	span.SetAttributes(attribute.Int("gateways_deleted", deleted))
+	if err := errors.Join(errs...); err != nil {
+		span.RecordError(err)
+		return err
+	}
 	return nil
 }

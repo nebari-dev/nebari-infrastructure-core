@@ -7,11 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/goccy/go-yaml"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"k8s.io/client-go/kubernetes"
@@ -20,7 +17,6 @@ import (
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/argocd"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/endpoint"
-	"github.com/nebari-dev/nebari-infrastructure-core/pkg/git"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/repository"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/registry"
@@ -65,8 +61,8 @@ type DeployResult struct {
 
 // Deploy creates or updates Nebari infrastructure and installs foundational
 // software on top. It provisions the cluster described in cfg, installs the
-// foundational software, and (optionally) provisions DNS records when a
-// domain and DNS provider are configured.
+// foundational software, and (optionally) sets up external-dns when a domain
+// and DNS provider are configured.
 func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts DeployOptions) (*DeployResult, error) {
 	tracer := otel.Tracer("nebari-infrastructure-core")
 	ctx, span := tracer.Start(ctx, "nic.Deploy")
@@ -190,6 +186,20 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 		return nil, err
 	}
 
+	// Get what external-dns needs before provisioning any infrastructure, so a
+	// DNS credential that is not set fails here and not after the cluster
+	// exists. Skipped in dry-run, which needs no credentials.
+	var dnsValues *argocd.DNSValues
+	if !opts.DryRun {
+		dnsValues, err = c.externalDNSValues(ctx, cfg)
+		if err != nil {
+			span.RecordError(err)
+			status.Send(ctx, status.NewUpdate(status.LevelError, "DNS settings for external-dns are not usable").
+				WithMetadata("error", err.Error()))
+			return nil, err
+		}
+	}
+
 	// Reject a PlanOut the run could never honor before provisioning any
 	// infrastructure: without DryRun it would be a real apply with no file,
 	// and on a provider with no plan it would exit 0 and write nothing.
@@ -233,9 +243,9 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 	status.Send(ctx, status.NewUpdate(status.LevelSuccess, "Infrastructure deployment completed").
 		WithMetadata("provider", clusterProvider.Name()))
 
-	// Resolve and bootstrap the GitOps repository. Skipped in dry-run because
-	// provisioning has side effects (e.g. creating a directory). The resolved
-	// source is reused by the ArgoCD install below.
+	// Resolve the repository. Skipped in dry-run because provisioning has side
+	// effects (e.g. creating a directory). NIC does not write to it: the source
+	// only tells the Argo CD install below how to reach it.
 	var repoSource repository.Source
 	if !opts.DryRun {
 		repoSource, err = c.resolveRepositorySource(ctx, cfg, reg)
@@ -253,12 +263,6 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 				WithMetadata("error", err.Error()))
 			return nil, err
 		}
-		if err := c.bootstrapGitOps(ctx, cfg, repoSource, opts.RegenApps, infraSettings, trustPEM); err != nil {
-			span.RecordError(err)
-			status.Send(ctx, status.NewUpdate(status.LevelError, "GitOps bootstrap failed").
-				WithMetadata("error", err.Error()))
-			return nil, fmt.Errorf("bootstrap gitops: %w", err)
-		}
 	}
 
 	status.Send(ctx, status.NewUpdate(status.LevelSuccess, "Deployment completed successfully").
@@ -270,27 +274,11 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 	if !opts.DryRun {
 		status.Progress(ctx, "Installing Argo CD on cluster")
 
-		// Generate OIDC client secret upfront - needed by both ArgoCD Helm values
-		// and the Keycloak realm-setup job
-		generatedClientSecret, err := generateSecurePassword(rand.Reader)
-		if err != nil {
-			span.RecordError(err)
-			status.Send(ctx, status.NewUpdate(status.LevelError, "Failed to generate ArgoCD client secret").
-				WithMetadata("error", err.Error()))
-			return nil, fmt.Errorf("generate ArgoCD client secret: %w", err)
-		}
-
-		// The generated secret is only used on the first deploy. After that the
-		// stored one wins, so Argo CD and the Keycloak client keep the same
-		// value across redeploys and chart upgrades (#463).
-		argoCDClientSecret, err := argocd.EnsureArgoCDClientSecret(ctx, cfg, clusterProvider, generatedClientSecret)
-		if err != nil {
-			// Installing with a value that may not match the stored one would
-			// bring the drift back, so skip Argo CD as if its install failed.
-			status.Send(ctx, status.NewUpdate(status.LevelWarning, "Skipping Argo CD install").
-				WithMetadata("error", err.Error()))
-		} else if err := argocd.Install(ctx, cfg, clusterProvider, repoSource, trustPEM,
-			argocd.ConfigWithOIDC(cfg.Domain, infraSettings.KeycloakBasePath, argoCDClientSecret)); err != nil {
+		// Install fills in the values that depend on this cluster (the
+		// organisation's CA, a local repository's mount), so the same config is
+		// handed to the add-ons afterwards.
+		argoCDCfg := argocd.DefaultConfig()
+		if err := argocd.Install(ctx, cfg, clusterProvider, repoSource, trustPEM, argoCDCfg); err != nil {
 			// Log error but don't fail deployment
 			status.Send(ctx, status.NewUpdate(status.LevelWarning, "Failed to install Argo CD").
 				WithMetadata("error", err.Error()))
@@ -299,76 +287,31 @@ func (c *Client) Deploy(ctx context.Context, cfg *config.NebariConfig, opts Depl
 			status.Success(ctx, "Argo CD installed successfully")
 			result.ArgoCDInstalled = true
 
-			// Install foundational services via Argo CD
-			status.Progress(ctx, "Installing foundational services")
-
-			secrets, err := generateFoundationalSecrets(rand.Reader)
-			if err != nil {
+			// From here Argo CD installs the add-ons and Nebari. NIC only tells
+			// it about the cluster and creates the two Applications.
+			status.Progress(ctx, "Creating the add-ons and Nebari Applications")
+			if err := c.bootstrapArgoCD(ctx, cfg, clusterProvider, infraSettings, repoSource, trustPEM, argoCDCfg, dnsValues); err != nil {
 				span.RecordError(err)
-				status.Send(ctx, status.NewUpdate(status.LevelError, "Failed to generate foundational secrets").
+				status.Send(ctx, status.NewUpdate(status.LevelError, "Failed to create the add-ons and Nebari Applications").
 					WithMetadata("error", err.Error()))
-				return nil, fmt.Errorf("generate foundational secrets: %w", err)
+				return nil, fmt.Errorf("bootstrap Argo CD: %w", err)
 			}
-
-			// Generate a Longhorn OIDC client secret only when the provider installs
-			// Longhorn. When Longhorn is disabled, longhornClientSecret stays "" and
-			// InstallFoundationalServices no-ops on the empty string.
-			var longhornClientSecret string
-			if infraSettings.LonghornEnabled {
-				longhornClientSecret, err = generateSecurePassword(rand.Reader)
-				if err != nil {
-					span.RecordError(err)
-					status.Send(ctx, status.NewUpdate(status.LevelError, "Failed to generate Longhorn client secret").
-						WithMetadata("error", err.Error()))
-					return nil, fmt.Errorf("generate Longhorn client secret: %w", err)
-				}
-			}
-
-			foundationalCfg := argocd.FoundationalConfig{
-				Keycloak: argocd.KeycloakConfig{
-					Enabled:            true,
-					AdminUsername:      "admin",
-					AdminPassword:      secrets.KeycloakAdmin,
-					RealmAdminUsername: "admin",
-					RealmAdminPassword: secrets.RealmAdmin,
-					Hostname:           "", // Will be auto-generated from domain
-				},
-				ArgoCD: argocd.ArgoCDSSOConfig{
-					ClientSecret: argoCDClientSecret,
-				},
-				Longhorn: argocd.LonghornSSOConfig{
-					ClientSecret: longhornClientSecret,
-				},
-				LandingPage: argocd.LandingPageConfig{
-					RedisPassword: secrets.Redis,
-				},
-				Backups:       cfg.Backups.LonghornConfig(),
-				BackupRoleARN: resolveBackupRoleARN(ctx, cfg, clusterProvider),
-			}
-
-			if err := argocd.InstallFoundationalServices(ctx, cfg, clusterProvider, repoSource, foundationalCfg); err != nil {
-				// Log warning but don't fail deployment
-				status.Send(ctx, status.NewUpdate(status.LevelWarning, "Failed to install foundational services").
-					WithMetadata("error", err.Error()))
-			} else {
-				status.Success(ctx, "Foundational services installed successfully")
-				result.KeycloakInstalled = true
-			}
+			status.Success(ctx, "Argo CD is installing the add-ons and Nebari")
+			result.KeycloakInstalled = true
 		}
 	} else {
 		status.Info(ctx, "Would install Argo CD and foundational services (dry-run mode)")
 	}
 
-	// Look up the LB endpoint and provision DNS records if configured. With a
-	// host-port gateway (local kind clusters) there is no load balancer: the
-	// platform is published on the provider's host address, so report that
-	// directly. There are no DNS records to provision on this path:
-	// ensureDNSSupported rejected any dns block up front.
+	// Look up the LB endpoint, to report it. NIC creates no DNS records:
+	// external-dns does, from the cluster. With a host-port gateway (local kind
+	// clusters) there is no load balancer: the platform is published on the
+	// provider's host address, so report that directly.
 	if cfg.Domain != "" && !opts.DryRun {
 		if addr := infraSettings.GatewayHostAddress; addr != "" {
 			result.LBEndpoint = &endpoint.LoadBalancerEndpoint{IP: addr, Port: infraSettings.HTTPSPort}
 		} else {
-			result.LBEndpoint = c.lookupEndpointAndProvisionDNS(ctx, cfg, clusterProvider, reg)
+			result.LBEndpoint = c.lookupEndpoint(ctx, cfg, clusterProvider)
 		}
 	}
 
@@ -407,26 +350,10 @@ func (c *Client) resolveRepositorySource(ctx context.Context, cfg *config.Nebari
 	return src, nil
 }
 
-// gitAuth maps a resolved repository.Auth onto the git client's auth. A nil auth
-// (e.g. a local repository) yields the zero Auth (anonymous); an unrecognized
-// kind is an error rather than a silent anonymous fallback.
-func gitAuth(a repository.Auth) (git.Auth, error) {
-	switch a := a.(type) {
-	case nil:
-		return git.Auth{}, nil
-	case repository.TokenAuth:
-		return git.NewAuthToken(a.Token), nil
-	case repository.SSHKeyAuth:
-		return git.NewSSHKeyAuth(a.Key, a.InsecureSkipHostKeyVerification), nil
-	default:
-		return git.Auth{}, fmt.Errorf("unsupported repository auth type %T", a)
-	}
-}
-
-// lookupEndpointAndProvisionDNS gets the load balancer endpoint from the cluster
-// and provisions DNS records if a DNS provider is configured. Returns the LB
-// endpoint for use in manual DNS guidance (may be nil if lookup failed).
-func (c *Client) lookupEndpointAndProvisionDNS(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider, reg *registry.Registry) *endpoint.LoadBalancerEndpoint {
+// lookupEndpoint gets the load balancer endpoint from the cluster, for the
+// deploy result and for manual DNS guidance. It returns nil if the lookup
+// failed.
+func (c *Client) lookupEndpoint(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider) *endpoint.LoadBalancerEndpoint {
 	kubeconfigBytes, err := clusterProvider.GetKubeconfig(ctx, cfg.ProjectName, cfg.Cluster)
 	if err != nil {
 		status.Send(ctx, status.NewUpdate(status.LevelWarning, "Could not get kubeconfig for endpoint lookup").
@@ -456,243 +383,7 @@ func (c *Client) lookupEndpointAndProvisionDNS(ctx context.Context, cfg *config.
 		return nil
 	}
 
-	// Provision DNS records if a provider is configured
-	if cfg.DNS == nil {
-		return lbEndpoint
-	}
-
-	if lbEndpoint == nil {
-		status.Warning(ctx, "Skipping DNS provisioning: load balancer endpoint not available")
-		return nil
-	}
-
-	lbEndpointStr := lbEndpoint.Hostname
-	if lbEndpointStr == "" {
-		lbEndpointStr = lbEndpoint.IP
-	}
-	if lbEndpointStr == "" {
-		status.Warning(ctx, "Load balancer endpoint has no hostname or IP, skipping DNS provisioning")
-		return lbEndpoint
-	}
-
-	dnsProvider, err := reg.DNSProviders.Get(ctx, cfg.DNS.ProviderName())
-	if err != nil {
-		status.Send(ctx, status.NewUpdate(status.LevelWarning, "DNS provider not found, skipping DNS provisioning").
-			WithMetadata("provider", cfg.DNS.ProviderName()).
-			WithMetadata("error", err.Error()))
-		return lbEndpoint
-	}
-
-	status.Send(ctx, status.NewUpdate(status.LevelProgress, "Provisioning DNS records").
-		WithResource("dns").
-		WithAction("provisioning").
-		WithMetadata("provider", cfg.DNS.ProviderName()).
-		WithMetadata("domain", cfg.Domain))
-	if err := dnsProvider.ProvisionRecords(ctx, cfg.Domain, cfg.DNS.ProviderConfig(), lbEndpointStr); err != nil {
-		status.Send(ctx, status.NewUpdate(status.LevelWarning, "Failed to provision DNS records").
-			WithMetadata("error", err.Error()))
-		status.Warning(ctx, "You can configure DNS manually - see instructions below")
-	} else {
-		status.Send(ctx, status.NewUpdate(status.LevelSuccess, "DNS records provisioned successfully").
-			WithMetadata("domain", cfg.Domain))
-	}
-
 	return lbEndpoint
-}
-
-// bootstrapGitOps initializes the GitOps repository with ArgoCD application
-// manifests. It acquires the working copy according to the source kind — open a
-// local directory, or authenticate and clone a remote — writes the manifests,
-// commits, and (for a remote) pushes. trustBundlePEM is the top-level trust
-// bundle already resolved by the orchestration layer (empty when unset).
-func (c *Client) bootstrapGitOps(ctx context.Context, cfg *config.NebariConfig, src repository.Source, regenApps bool, settings cluster.InfraSettings, trustBundlePEM string) error {
-	tracer := otel.Tracer("nebari-infrastructure-core")
-	ctx, span := tracer.Start(ctx, "nic.bootstrapGitOps")
-	defer span.End()
-
-	if src == nil {
-		err := fmt.Errorf("repository source is nil")
-		span.RecordError(err)
-		return err
-	}
-
-	span.SetAttributes(
-		attribute.String("repository.url", src.RepoURL()),
-		attribute.Bool("regen_apps", regenApps),
-	)
-
-	gitClient := git.NewClient(src.GetBranch(), src.RepoPath())
-	defer func() {
-		if err := gitClient.Cleanup(); err != nil {
-			status.Send(ctx, status.NewUpdate(status.LevelWarning, "Failed to clean up git client temp directory").
-				WithMetadata("error", err.Error()))
-		}
-	}()
-
-	// Acquire the working copy. Local sources are opened in place and remote
-	// sources are authenticated and cloned, then pushed after commit.
-	remote := false
-	switch s := src.(type) {
-	case repository.LocalSource:
-		status.Send(ctx, status.NewUpdate(status.LevelProgress, "Initializing local GitOps directory").
-			WithMetadata("path", s.Dir))
-		if err := gitClient.Init(ctx, s.Dir); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to initialize local git repository: %w", err)
-		}
-	case repository.RemoteSource:
-		status.Send(ctx, status.NewUpdate(status.LevelProgress, "Initializing GitOps repository").
-			WithMetadata("url", s.URL))
-		auth, err := gitAuth(s.PushAuth)
-		if err != nil {
-			span.RecordError(err)
-			return err
-		}
-		if err := gitClient.ValidateAuth(ctx, s.URL, auth); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("git authentication failed: %w", err)
-		}
-		if err := gitClient.Clone(ctx, s.URL, auth); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to clone git repository: %w", err)
-		}
-		remote = true
-	default:
-		err := fmt.Errorf("unsupported repository source type %T", src)
-		span.RecordError(err)
-		return err
-	}
-
-	// Check if already bootstrapped
-	bootstrapped, err := gitClient.IsBootstrapped(ctx)
-	if err != nil {
-		span.RecordError(err)
-		return fmt.Errorf("failed to check bootstrap status: %w", err)
-	}
-	if bootstrapped && !regenApps {
-		status.Info(ctx, "GitOps repository already bootstrapped, skipping manifest generation")
-		span.SetAttributes(attribute.Bool("skipped", true))
-		return nil
-	}
-
-	if regenApps {
-		status.Progress(ctx, "Regenerating ArgoCD application manifests (--regen-apps)")
-	} else {
-		status.Progress(ctx, "Bootstrapping GitOps repository with ArgoCD application manifests")
-	}
-
-	if err := c.writeConfigToRepo(ctx, cfg, gitClient.WorkDir(), trustBundlePEM); err != nil {
-		span.RecordError(err)
-		return err
-	}
-
-	// Write all ArgoCD application manifests and raw K8s manifests to git
-	status.Progress(ctx, "Writing ArgoCD application manifests to git repository")
-	if err := argocd.WriteAllToGit(ctx, gitClient.WorkDir(), cfg, src, settings, trustBundlePEM); err != nil {
-		span.RecordError(err)
-		return fmt.Errorf("failed to write application manifests: %w", err)
-	}
-
-	// Write bootstrap marker
-	if err := gitClient.WriteBootstrapMarker(ctx); err != nil {
-		span.RecordError(err)
-		return fmt.Errorf("failed to write bootstrap marker: %w", err)
-	}
-
-	commitMsg := "Bootstrap foundational ArgoCD applications"
-	if regenApps {
-		commitMsg = "Regenerate foundational ArgoCD applications"
-	}
-	if err := gitClient.Commit(ctx, commitMsg); err != nil {
-		span.RecordError(err)
-		return fmt.Errorf("failed to commit: %w", err)
-	}
-	if remote {
-		if err := gitClient.Push(ctx); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to push: %w", err)
-		}
-	}
-
-	status.Send(ctx, status.NewUpdate(status.LevelSuccess, "GitOps repository bootstrapped successfully").
-		WithMetadata("url", src.RepoURL()))
-	return nil
-}
-
-// writeConfigToRepo serializes cfg and writes it into the git working
-// directory. The config holds only env-var names for credentials, never the
-// secrets themselves (and the resolved Source is never serialized), so it is
-// safe to commit as-is — except the trust bundle, which committedConfig
-// rewrites to its resolved inline form (trustBundlePEM). Sourcing from the
-// parsed config keeps this available to library consumers who don't construct
-// cfg from a file.
-func (c *Client) writeConfigToRepo(ctx context.Context, cfg *config.NebariConfig, workDir string, trustBundlePEM string) error {
-	configBytes, err := yaml.Marshal(committedConfig(cfg, trustBundlePEM))
-	if err != nil {
-		return fmt.Errorf("marshal config to YAML: %w", err)
-	}
-
-	configDest := filepath.Join(workDir, "nic-config.yaml")
-	if err := os.MkdirAll(filepath.Dir(configDest), git.GitOpsDirMode); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
-	}
-	if err := os.WriteFile(configDest, configBytes, git.GitOpsFileMode); err != nil {
-		return fmt.Errorf("write config to repository: %w", err)
-	}
-	status.Send(ctx, status.NewUpdate(status.LevelInfo, "Wrote NIC config to repository").
-		WithMetadata("path", configDest))
-	return nil
-}
-
-// committedConfig returns the config as it should be recorded in the GitOps
-// repo. A path:-based trust_bundle references a file on the operator's
-// machine, which is meaningless (and leaks a local path) in the committed
-// record, so any configured bundle is rewritten to its resolved inline form
-// (trustBundlePEM, already resolved by the caller; empty when unset). This
-// keeps the committed config self-contained and reflecting the deployed value.
-func committedConfig(cfg *config.NebariConfig, trustBundlePEM string) *config.NebariConfig {
-	out := *cfg
-	out.TrustBundle = nil
-	if cfg.TrustBundle != nil && trustBundlePEM != "" {
-		out.TrustBundle = &config.TrustBundleConfig{Inline: trustBundlePEM}
-	}
-	return &out
-}
-
-// backupRoleARNResolver is an optional capability: providers that provision a
-// keyless Longhorn backup role (EKS Pod Identity) implement it to report that
-// role's ARN, which NIC writes into the credential Secret as AWS_IAM_ROLE_ARN.
-// Only the AWS provider implements it; the type assertion in Deploy yields ok
-// == false for others, and no role ARN is set.
-type backupRoleARNResolver interface {
-	BackupPodIdentityRoleARN(ctx context.Context, projectName string, clusterConfig *config.ClusterConfig) (string, error)
-}
-
-// resolveBackupRoleARN returns the Pod Identity role ARN for a keyless S3 backup
-// target, or "" when backups are disabled, not keyless, or the provider doesn't
-// support it. A resolution error is surfaced as a warning and returns "" — the
-// credential Secret is then built without AWS_IAM_ROLE_ARN, which Longhorn
-// rejects, so the user sees a clear backup-target error rather than a silent
-// half-configured state.
-func resolveBackupRoleARN(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider) string {
-	lh := cfg.Backups.LonghornConfig()
-	if lh == nil || !lh.S3.PodIdentityAuth(cfg.Cluster.ProviderName()) {
-		return ""
-	}
-	resolver, ok := clusterProvider.(backupRoleARNResolver)
-	if !ok {
-		return ""
-	}
-	arn, err := resolver.BackupPodIdentityRoleARN(ctx, cfg.ProjectName, cfg.Cluster)
-	if err != nil {
-		status.Send(ctx, status.NewUpdate(status.LevelWarning, "Could not resolve Longhorn backup IAM role; keyless backups will not authenticate").
-			WithMetadata("error", err.Error()))
-		return ""
-	}
-	if arn == "" {
-		status.Send(ctx, status.NewUpdate(status.LevelWarning, "Longhorn backup Pod Identity role not found; keyless backups will not authenticate"))
-	}
-	return arn
 }
 
 // backupBucketSpec derives the provider bucket-provisioning request from config.
@@ -744,29 +435,198 @@ func generateSecurePassword(r io.Reader) (string, error) {
 	return base64.URLEncoding.EncodeToString(b)[:43], nil
 }
 
-// foundationalSecrets bundles the random secrets required to install the
-// foundational services (Keycloak, Redis). Postgres credentials are not
-// generated here: CNPG creates them in-cluster.
-type foundationalSecrets struct {
-	KeycloakAdmin string
-	RealmAdmin    string
-	Redis         string
+// addonValues returns what the cluster provider knows about the cluster, for
+// the nebari-addons chart. A provider with no add-ons only reports its name,
+// which turns every add-on off.
+func addonValues(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider) (any, error) {
+	provider, ok := clusterProvider.(cluster.AddonValuesProvider)
+	if !ok {
+		return map[string]any{"provider": clusterProvider.Name()}, nil
+	}
+	return provider.AddonValues(ctx, cfg.ProjectName, cfg.Cluster)
 }
 
-// generateFoundationalSecrets generates the secrets for the foundational
-// services in one pass, failing fast on RNG error
-func generateFoundationalSecrets(r io.Reader) (foundationalSecrets, error) {
-	var s foundationalSecrets
-	for _, dst := range []*string{
-		&s.KeycloakAdmin,
-		&s.RealmAdmin,
-		&s.Redis,
-	} {
-		p, err := generateSecurePassword(r)
-		if err != nil {
-			return foundationalSecrets{}, fmt.Errorf("generate foundational secret: %w", err)
-		}
-		*dst = p
+// nebariRootValues returns the Helm values the nebari-root Application is
+// created with: the settings of config.yaml that belong to Nebari and not to
+// the cluster. They are only used when NIC creates the Application. After
+// that they are the user's, so a later change to these settings in
+// config.yaml does not reach an existing cluster.
+func nebariRootValues(cfg *config.NebariConfig, trustPEM, redisPassword string) map[string]any {
+	nebari := map[string]any{
+		// TEMPORARY, see bootstrapArgoCD.
+		"nebari-landing": map[string]any{
+			"redis": map[string]any{
+				"auth": map[string]any{"existingSecret": "", "password": redisPassword},
+			},
+		},
 	}
-	return s, nil
+
+	// The operator issues a certificate for each app it exposes, and has to use
+	// the issuer that matches the certificate type. The operator is in the
+	// nebari-controllers chart, so the type has to be set in two charts. The
+	// charts should take it from one place.
+	operatorIssuer := ""
+	if cert := cfg.Certificate; cert != nil {
+		switch cert.Type {
+		case config.CertificateTypeLetsEncrypt:
+			certificate := map[string]any{"type": config.CertificateTypeLetsEncrypt}
+			if cert.ACME != nil {
+				acme := map[string]any{"email": cert.ACME.Email}
+				if cert.ACME.Server != "" {
+					acme["server"] = cert.ACME.Server
+				}
+				certificate["acme"] = acme
+			}
+			nebari["certificate"] = certificate
+			operatorIssuer = "letsencrypt-issuer"
+		case config.CertificateTypeExisting:
+			name, namespace := cert.GatewaySecretRef()
+			nebari["certificate"] = map[string]any{
+				"type":           config.CertificateTypeExisting,
+				"existingSecret": map[string]any{"name": name, "namespace": namespace},
+			}
+			operatorIssuer = "selfsigned-issuer"
+		}
+	}
+
+	if trustPEM != "" {
+		nebari["trust"] = map[string]any{"extraCAs": trustPEM}
+	}
+
+	values := map[string]any{"nebari": nebari}
+	if operatorIssuer != "" {
+		values["nebari-controllers"] = map[string]any{
+			"nebari-operator": map[string]any{
+				"manager": map[string]any{
+					"envOverrides": map[string]any{"TLS_CLUSTER_ISSUER_NAME": operatorIssuer},
+				},
+			},
+		}
+	}
+	return values
+}
+
+// argoCDRepository returns the cluster's repository for Argo CD to read, or
+// nil when there is none to wire in. Only a remote repository is wired in for
+// now: a local one is a directory NIC no longer puts a first commit in, and
+// Argo CD cannot sync from a repository without one.
+func argoCDRepository(src repository.Source) *argocd.Repository {
+	remote, ok := src.(repository.RemoteSource)
+	if !ok {
+		return nil
+	}
+	return &argocd.Repository{URL: remote.RepoURL(), Revision: remote.GetBranch(), Path: remote.RepoPath()}
+}
+
+// bootstrapArgoCD tells a freshly installed Argo CD what to install: the
+// cluster's values go on the cluster Secret, the add-ons Application is
+// applied, and the Nebari Application is created if the cluster has none.
+func (c *Client) bootstrapArgoCD(ctx context.Context, cfg *config.NebariConfig, clusterProvider cluster.Provider, infraSettings cluster.InfraSettings, repoSource repository.Source, trustPEM string, argoCDCfg argocd.Config, dnsValues *argocd.DNSValues) error {
+	tracer := otel.Tracer("nebari-infrastructure-core")
+	ctx, span := tracer.Start(ctx, "nic.bootstrapArgoCD")
+	defer span.End()
+
+	kubeconfigBytes, err := clusterProvider.GetKubeconfig(ctx, cfg.ProjectName, cfg.Cluster)
+	if err != nil {
+		span.RecordError(err)
+		return fmt.Errorf("get kubeconfig: %w", err)
+	}
+
+	infra, err := addonValues(ctx, cfg, clusterProvider)
+	if err != nil {
+		span.RecordError(err)
+		return fmt.Errorf("get the add-ons' values from the cluster provider: %w", err)
+	}
+
+	// TEMPORARY: the landing page chart creates its Redis password with a hook,
+	// which can deadlock the sync of the nebari chart under Argo CD. Until that
+	// chart changes, give Redis a password here so the hook is not rendered.
+	redisPassword, err := generateSecurePassword(rand.Reader)
+	if err != nil {
+		span.RecordError(err)
+		return fmt.Errorf("generate the Redis password: %w", err)
+	}
+
+	params := argocd.BootstrapParams{
+		Namespace: argoCDCfg.Namespace,
+		ArgoCD:    &argoCDCfg,
+		DNS:       dnsValues,
+		Cluster: argocd.ClusterValues{
+			Domain:                  cfg.Domain,
+			HTTPSPort:               infraSettings.HTTPSPort,
+			GatewayHostPorts:        infraSettings.GatewayHostAddress != "",
+			LoadBalancerAnnotations: gatewayServiceAnnotations(infraSettings.LoadBalancerAnnotations, dnsValues),
+			StorageClass:            infraSettings.StorageClass,
+			Repository:              argoCDRepository(repoSource),
+		},
+		AddonsInfra:  infra,
+		NebariValues: nebariRootValues(cfg, trustPEM, redisPassword),
+	}
+	created, err := argocd.Bootstrap(ctx, kubeconfigBytes, params)
+	if err != nil {
+		span.RecordError(err)
+		return err
+	}
+	span.SetAttributes(attribute.Bool("nebari_root_created", created))
+	return nil
+}
+
+// externalDNSValues asks the DNS provider where external-dns works and for the
+// credential it needs. It returns nil when the cluster has no DNS provider, and
+// external-dns is then not installed.
+//
+// It makes no network call, so Deploy runs it before the cluster is
+// provisioned: a credential that is not set fails the deploy at the start.
+// Whether the credential works is only known once external-dns runs.
+func (c *Client) externalDNSValues(ctx context.Context, cfg *config.NebariConfig) (*argocd.DNSValues, error) {
+	tracer := otel.Tracer("nebari-infrastructure-core")
+	ctx, span := tracer.Start(ctx, "nic.externalDNSValues")
+	defer span.End()
+
+	if cfg.DNS == nil {
+		return nil, nil
+	}
+	name := cfg.DNS.ProviderName()
+	span.SetAttributes(attribute.String("dns_provider", name))
+
+	provider, err := c.registry.DNSProviders.Get(ctx, name)
+	if err != nil {
+		span.RecordError(err)
+		return nil, fmt.Errorf("get dns provider %q: %w", name, err)
+	}
+	settings, err := provider.ExternalDNS(ctx, cfg.Domain, cfg.DNS.ProviderConfig())
+	if err != nil {
+		span.RecordError(err)
+		return nil, fmt.Errorf("dns provider %q: %w", name, err)
+	}
+	return &argocd.DNSValues{
+		Provider:   settings.Provider,
+		ZoneName:   settings.ZoneName,
+		Domain:     cfg.Domain,
+		SecretName: settings.SecretName,
+		SecretData: settings.SecretData,
+	}, nil
+}
+
+// externalDNSHostnameAnnotation tells external-dns which names to create for a
+// Service. The add-ons chart runs external-dns with the service source, so it
+// only acts on Services that carry it. Since external-dns v0.22.0 the prefix is
+// external-dns.kubernetes.io/, and the older external-dns.alpha.kubernetes.io/
+// is ignored unless legacy support is turned on.
+const externalDNSHostnameAnnotation = "external-dns.kubernetes.io/hostname"
+
+// gatewayServiceAnnotations returns the annotations for the gateway's Service:
+// the cluster provider's, plus, when external-dns is set up, the names it should
+// create. Those are the cluster's domain and a wildcard under it, so every
+// app's hostname resolves as soon as the gateway has an address.
+func gatewayServiceAnnotations(provider map[string]string, dnsValues *argocd.DNSValues) map[string]string {
+	if dnsValues == nil || dnsValues.Domain == "" {
+		return provider
+	}
+	out := make(map[string]string, len(provider)+1)
+	for k, v := range provider {
+		out[k] = v
+	}
+	out[externalDNSHostnameAnnotation] = fmt.Sprintf("%s,*.%s", dnsValues.Domain, dnsValues.Domain)
+	return out
 }

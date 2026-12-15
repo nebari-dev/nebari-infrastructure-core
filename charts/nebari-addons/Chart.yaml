@@ -1,0 +1,5 @@
+apiVersion: v2
+name: nebari-addons
+description: The add-ons a cluster created by NIC needs, as one Argo CD Application per add-on.
+type: application
+version: 0.1.0

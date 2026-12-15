@@ -1,0 +1,51 @@
+{{- /*
+Makes the GPUs of the nodes usable by pods. NIC's GPU node groups use an image
+that already has the NVIDIA driver and container toolkit, so the operator does
+not install them.
+
+The operands and the node feature discovery workers have to run on the GPU
+nodes, so they tolerate the taint NIC puts on every GPU node group plus any
+taint the node groups add (infra.gpu.tolerations).
+
+The chart's two hooks are turned off. Argo CD applies the chart's CRDs on every
+sync, which is what the pre-upgrade hook is for, and a hook would make the sync
+more than one step.
+
+The namespace is created here because the Application does not use
+CreateNamespace, for the same reason.
+*/ -}}
+{{- $infra := .Values.infra }}
+{{- $gpu := $infra.gpu | default dict }}
+{{- if include "nebari-addons.enabled" (dict "root" $ "name" "gpu-operator" "default" $gpu.enabled) }}
+{{- $gpuTaint := dict "key" "nvidia.com/gpu" "operator" "Exists" "effect" "NoSchedule" }}
+{{- $controlPlane := dict "key" "node-role.kubernetes.io/control-plane" "operator" "Equal" "value" "" "effect" "NoSchedule" }}
+{{- $extra := $gpu.tolerations | default list }}
+{{- $values := dict
+      "driver" (dict "enabled" false)
+      "toolkit" (dict "enabled" false)
+      "devicePlugin" (dict "enabled" true "env" (list (dict "name" "MOFED_ENABLED" "value" "false")))
+      "operator" (dict "upgradeCRD" false)
+      "node-feature-discovery" (dict "postDeleteCleanup" false)
+}}
+{{- if $extra }}
+{{- $_ := set $values "daemonsets" (dict "tolerations" (concat (list $gpuTaint) $extra)) }}
+{{- $_ := set (index $values "node-feature-discovery") "worker" (dict "tolerations" (concat (list $controlPlane $gpuTaint) $extra)) }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gpu-operator
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+---
+{{ include "nebari-addons.application" (dict
+      "root" $
+      "name" "gpu-operator"
+      "reason" "infra.gpu.enabled is true"
+      "namespace" "gpu-operator"
+      "repoURL" "https://helm.ngc.nvidia.com/nvidia"
+      "chart" "gpu-operator"
+      "version" "v26.3.2"
+      "values" $values
+) }}
+{{- end }}

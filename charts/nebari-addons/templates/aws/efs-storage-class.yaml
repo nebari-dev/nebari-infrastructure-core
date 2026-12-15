@@ -1,0 +1,30 @@
+{{- /*
+The StorageClass for volumes shared between pods, on the EFS file system NIC
+creates when `efs.enabled` is set in config.yaml. The EFS CSI driver behind it
+is an EKS add-on that NIC creates with the file system.
+
+It is applied the same way as the EBS class: replaced when its parameters
+change, and never pruned.
+*/ -}}
+{{- $infra := .Values.infra }}
+{{- $efs := $infra.efs | default dict }}
+{{- if include "nebari-addons.enabled" (dict "root" $ "name" "efs-storage-class" "default" $efs.id) }}
+{{- $user := index .Values "efs-storage-class" }}
+{{- $parameters := dict "provisioningMode" "efs-ap" "directoryPerms" "700" }}
+{{- with $efs.id }}{{ $_ := set $parameters "fileSystemId" . }}{{ end }}
+{{- $parameters = mergeOverwrite $parameters ($user.parameters | default dict) }}
+{{- if empty $parameters.fileSystemId }}
+{{- fail "efs-storage-class is enabled but fileSystemId is not set. NIC sets it from infra.efs.id. Set efs-storage-class.parameters.fileSystemId to create the class without it." }}
+{{- end }}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ $user.name | default $efs.storageClassName | default "efs-sc" }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Replace=true,Force=true
+provisioner: efs.csi.aws.com
+parameters:
+  {{- $parameters | toYaml | nindent 2 }}
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+{{- end }}

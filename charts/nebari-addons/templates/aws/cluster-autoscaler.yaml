@@ -1,0 +1,28 @@
+{{- /*
+Adds and removes nodes. Its image has to match the cluster's Kubernetes
+version. Its AWS permissions come from an EKS Pod Identity association that NIC
+creates for the ServiceAccount named below, so the name and the namespace
+cannot change.
+*/ -}}
+{{- $infra := .Values.infra }}
+{{- if include "nebari-addons.enabled" (dict "root" $ "name" "cluster-autoscaler" "default" (and (eq (toString $infra.provider) "aws") $infra.clusterAutoscaler)) }}
+{{- $values := dict
+      "cloudProvider" "aws"
+      "rbac" (dict "serviceAccount" (dict "create" true "name" "cluster-autoscaler"))
+      "extraArgs" (dict "balance-similar-node-groups" true "expander" "least-waste")
+}}
+{{- with $infra.region }}{{ $_ := set $values "awsRegion" . }}{{ end }}
+{{- with $infra.clusterName }}{{ $_ := set $values "autoDiscovery" (dict "clusterName" .) }}{{ end }}
+{{- with $infra.kubernetesVersion }}{{ $_ := set $values "image" (dict "tag" (printf "v%s.0" (toString .))) }}{{ end }}
+{{- include "nebari-addons.application" (dict
+      "root" $
+      "name" "cluster-autoscaler"
+      "reason" "infra.clusterAutoscaler is true"
+      "namespace" "kube-system"
+      "repoURL" "https://kubernetes.github.io/autoscaler"
+      "chart" "cluster-autoscaler"
+      "version" "9.57.0"
+      "values" $values
+      "required" (dict "awsRegion" "region" "autoDiscovery" "clusterName")
+) }}
+{{- end }}

@@ -2,7 +2,6 @@ package aws
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -39,6 +38,9 @@ const (
 type Provider struct {
 	kubeconfigMu    sync.RWMutex
 	kubeconfigCache map[kubeconfigCacheKey][]byte
+	// addonOutputs holds the infrastructure outputs the add-ons need, recorded
+	// by Deploy for AddonValues. Guarded by kubeconfigMu.
+	addonOutputs map[kubeconfigCacheKey]addonOutputs
 }
 
 // kubeconfigCacheKey identifies a cached kubeconfig within a single process.
@@ -53,6 +55,7 @@ type kubeconfigCacheKey struct {
 func NewProvider() *Provider {
 	return &Provider{
 		kubeconfigCache: make(map[kubeconfigCacheKey][]byte),
+		addonOutputs:    make(map[kubeconfigCacheKey]addonOutputs),
 	}
 }
 
@@ -508,127 +511,18 @@ func (p *Provider) Deploy(ctx context.Context, projectName, _ string, clusterCon
 		}
 	}
 
-	// Create the EBS StorageClass (gp3 unless the ebs block says otherwise)
-	// on every cluster. It becomes the cluster default only when nothing else
-	// is, so it runs after Longhorn (which claims the default when enabled)
-	// and never overrides a default the admin chose.
-	{
-		kubeconfigBytes, err := p.GetKubeconfig(ctx, projectName, clusterConfig)
-		if err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to get kubeconfig for EBS StorageClass: %w", err)
-		}
-
-		if err := ensureEBSStorageClass(ctx, kubeconfigBytes, awsCfg); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to ensure EBS StorageClass: %w", err)
-		}
+	// The add-ons (load balancer controller, autoscaler, GPU Operator and the
+	// StorageClasses) are not installed here. Argo CD installs them from the
+	// nebari-addons chart, with what AddonValues reports about this cluster.
+	// Record the infrastructure outputs they need while OpenTofu is set up.
+	outputs, err := tf.Output(ctx)
+	if err != nil {
+		span.RecordError(err)
+		return fmt.Errorf("failed to get terraform outputs for the add-ons: %w", err)
 	}
-
-	// Install AWS Load Balancer Controller if enabled.
-	// Must run before any workload that relies on Service type=LoadBalancer.
-	if awsCfg.LoadBalancerControllerEnabled() {
-		kubeconfigBytes, err := p.GetKubeconfig(ctx, projectName, clusterConfig)
-		if err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to get kubeconfig for AWS Load Balancer Controller install: %w", err)
-		}
-
-		outputs, err := tf.Output(ctx)
-		if err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to get terraform outputs for AWS Load Balancer Controller: %w", err)
-		}
-
-		vpcIDOutput, ok := outputs["vpc_id"]
-		if !ok {
-			err := fmt.Errorf("vpc_id not found in terraform outputs")
-			span.RecordError(err)
-			return err
-		}
-
-		var vpcID string
-		if err := json.Unmarshal(vpcIDOutput.Value, &vpcID); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to unmarshal vpc_id: %w", err)
-		}
-
-		if err := installAWSLoadBalancerController(ctx, kubeconfigBytes, awsCfg, projectName, vpcID); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to install AWS Load Balancer Controller: %w", err)
-		}
-	}
-
-	// Install Cluster Autoscaler if enabled. IAM is provided by the EKS Pod
-	// Identity association created by the terraform-aws-eks-cluster module
-	// (enable_cluster_autoscaler_pod_identity, default true).
-	if awsCfg.ClusterAutoscalerEnabled() {
-		kubeconfigBytes, err := p.GetKubeconfig(ctx, projectName, clusterConfig)
-		if err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to get kubeconfig for Cluster Autoscaler install: %w", err)
-		}
-
-		if err := installClusterAutoscaler(ctx, kubeconfigBytes, awsCfg, projectName); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to install Cluster Autoscaler: %w", err)
-		}
-	}
-
-	// Install the NVIDIA GPU Operator when the cluster has GPU node groups, so
-	// nvidia.com/gpu is advertised before the GitOps/ArgoCD stage. Gated on the
-	// gpu: true config flag, matching the LBC and cluster-autoscaler; teardown
-	// happens in Destroy. Decision recorded in ADR-0006 (#361).
-	if awsCfg.HasGPUNodeGroups() {
-		kubeconfigBytes, err := p.GetKubeconfig(ctx, projectName, clusterConfig)
-		if err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to get kubeconfig for GPU Operator install: %w", err)
-		}
-
-		if err := installGPUOperator(ctx, kubeconfigBytes, awsCfg); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to install GPU Operator: %w", err)
-		}
-	}
-
-	// Create EFS StorageClass if EFS is enabled
-	if awsCfg.EFS != nil && awsCfg.EFS.Enabled {
-		kubeconfigBytes, err := p.GetKubeconfig(ctx, projectName, clusterConfig)
-		if err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to get kubeconfig for EFS StorageClass: %w", err)
-		}
-
-		outputs, err := tf.Output(ctx)
-		if err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to get terraform outputs for EFS: %w", err)
-		}
-
-		efsIDOutput, ok := outputs["efs_id"]
-		if !ok {
-			err := fmt.Errorf("efs_id not found in terraform outputs")
-			span.RecordError(err)
-			return err
-		}
-
-		var efsID string
-		if err := json.Unmarshal(efsIDOutput.Value, &efsID); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to unmarshal efs_id: %w", err)
-		}
-
-		if efsID == "" {
-			err := fmt.Errorf("efs_id is empty in terraform outputs")
-			span.RecordError(err)
-			return err
-		}
-
-		if err := createEFSStorageClass(ctx, kubeconfigBytes, awsCfg, efsID); err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("failed to create EFS StorageClass: %w", err)
-		}
+	if err := p.recordAddonOutputs(ctx, projectName, awsCfg, outputs); err != nil {
+		span.RecordError(err)
+		return err
 	}
 
 	return nil
