@@ -1,6 +1,12 @@
 # Operator-only install: per-database Cluster resources are created
 # by consumers (NIC's own manifests, nebari-operator, software packs),
 # not by this chart.
+# Pinned to the chart's appVersion (chart 0.29.0 ships operator 1.30.0)
+# instead of inheriting it, so the operator version is set and reviewed here.
+# Bump it together with targetRevision in apps/cloudnative-pg.yaml.
+image:
+  repository: ghcr.io/cloudnative-pg/cloudnative-pg
+  tag: "1.30.0"
 resources:
   requests:
     cpu: 100m

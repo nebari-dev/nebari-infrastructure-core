@@ -1,5 +1,11 @@
 crds:
   enabled: true
+# Pinned to the chart's appVersion instead of inheriting it, so the version
+# NIC deploys is set and reviewed here. Bump it together with targetRevision
+# in apps/trust-manager.yaml (TestChartAppVersionMatchesImageTag checks they match).
+image:
+  repository: quay.io/jetstack/trust-manager
+  tag: "v0.22.1"
 # The default CA package (debian ca-certificates) backs the
 # useDefaultCAs source in the nebari-trust-bundle Bundle; trust-manager
 # rejects such Bundles when it runs without a default package. Enabled

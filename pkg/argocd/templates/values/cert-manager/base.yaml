@@ -8,6 +8,12 @@ installCRDs: true
 global:
   leaderElection:
     namespace: cert-manager
+# Pinned to the chart's appVersion instead of inheriting it, so the version
+# NIC deploys is set and reviewed here. Bump it together with targetRevision
+# in apps/cert-manager.yaml (TestChartAppVersionMatchesImageTag checks they match).
+image:
+  repository: quay.io/jetstack/cert-manager-controller
+  tag: "v1.17.2"
 config:
   enableGatewayAPI: true
 # Serialize ACME HTTP-01 challenges to avoid a race when two Certificates
@@ -36,6 +42,9 @@ webhook:
     limits:
       cpu: 100m
       memory: 128Mi
+  image:
+    repository: quay.io/jetstack/cert-manager-webhook
+    tag: "v1.17.2"
 cainjector:
   resources:
     requests:
@@ -44,3 +53,14 @@ cainjector:
     limits:
       cpu: 200m
       memory: 256Mi
+  image:
+    repository: quay.io/jetstack/cert-manager-cainjector
+    tag: "v1.17.2"
+acmesolver:
+  image:
+    repository: quay.io/jetstack/cert-manager-acmesolver
+    tag: "v1.17.2"
+startupapicheck:
+  image:
+    repository: quay.io/jetstack/cert-manager-startupapicheck
+    tag: "v1.17.2"

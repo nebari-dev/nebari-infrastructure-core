@@ -86,6 +86,8 @@ make images-scan              # render, inventory and scan the rendered images w
 ./scripts/test-image-scan.sh  # offline tests for scripts/image-scan.sh (stubs trivy; needs jq). Run after changing the script
 ```
 
+NIC pins the version of every foundational image in its own values (`pkg/argocd/templates/values/<app>/base.yaml`) rather than inheriting chart defaults. To bump one, follow [docs/operations/image-pins.md](docs/operations/image-pins.md): images that follow their chart change together with the chart's `targetRevision`, and `TestChartAppVersionMatchesImageTag` / `TestFoundationalImages_TagPinned` in `pkg/argocd` enforce it.
+
 ### Local Kind Cluster
 
 ```bash

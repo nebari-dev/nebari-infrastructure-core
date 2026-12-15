@@ -1,6 +1,9 @@
+# Pinned to the chart's appVersion instead of an empty tag (which inherits
+# it), so the collector version is set and reviewed here. Bump it together
+# with targetRevision in apps/opentelemetry-collector.yaml.
 image:
   repository: otel/opentelemetry-collector-k8s
-  tag: ""
+  tag: "0.143.0"
 mode: daemonset
 presets:
   # In daemonset mode the kubernetesAttributes preset also injects the

@@ -155,6 +155,11 @@ A first-class `nic status` / health-check subcommand does not exist today; that 
 
 ## 10.9 Versions
 
-Component versions are pinned in the individual template YAML files under `pkg/argocd/templates/apps/`. Search those files for `targetRevision:` and `version:` fields. The nebari-operator version is the chart `targetRevision` in `pkg/argocd/templates/apps/nebari-operator.yaml`.
+Versions are pinned in two places:
 
-Bumping a foundational version is a config change inside the template file plus an `argocd app sync` on the deployed cluster.
+- **Chart versions** are the `targetRevision:` fields in `pkg/argocd/templates/apps/*.yaml`.
+- **Image versions** are the `image` values in `pkg/argocd/templates/values/<app>/base.yaml`, plus the `image:`/`imageName:` fields in `pkg/argocd/templates/manifests/keycloak/*.yaml`. NIC sets these explicitly instead of inheriting each chart's default, so the version a cluster runs is the one reviewed here.
+
+For charts whose image version follows the chart (cert-manager, Envoy Gateway, trust-manager, the OpenTelemetry Collector, nebari-operator and the landing page), a bump changes both places in one change; `TestChartAppVersionMatchesImageTag` fails if they disagree. CloudNativePG, Keycloak and trust-manager's CA package (`defaultPackageImage`) are versioned apart from their charts. See [Bumping a pinned image](../../operations/image-pins.md) for the procedure.
+
+A bump reaches a deployed cluster on the next `nic deploy` or `argocd app sync`.
