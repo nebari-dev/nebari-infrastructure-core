@@ -42,9 +42,26 @@ func lookupPath(m map[string]any, path string) (any, error) {
 	return cur, nil
 }
 
+// splitImageRef splits a full image reference into repository, tag and
+// digest. It accepts "repo:tag", "repo:tag@sha256:...", "repo@sha256:..." and
+// registries with a port ("host:5000/img:tag"): the digest is cut off first,
+// then the tag is the part after the last ":" that follows the last "/".
+func splitImageRef(ref string) (repo, tag, digest string) {
+	if at := strings.Index(ref, "@"); at >= 0 {
+		ref, digest = ref[:at], ref[at+1:]
+	}
+	slash := strings.LastIndex(ref, "/")
+	if colon := strings.LastIndex(ref, ":"); colon > slash {
+		return ref[:colon], ref[colon+1:], digest
+	}
+	return ref, "", digest
+}
+
 // imageTagAt returns the repository and tag of the image at path. It accepts
-// both forms NIC's values use: a map with repository and tag, and a full
-// "repository:tag" string.
+// both forms NIC's values use: a map with repository, tag and an optional
+// digest, and a full image reference string. When the image carries a digest
+// the tag comes back as "tag@digest" (or "@digest" with no tag), so callers
+// can check the tag part and still see that a digest is present.
 func imageTagAt(t *testing.T, values map[string]any, path string) (repo, tag string) {
 	t.Helper()
 	v, err := lookupPath(values, path)
@@ -55,12 +72,15 @@ func imageTagAt(t *testing.T, values map[string]any, path string) (repo, tag str
 	case map[string]any:
 		repo, _ = img["repository"].(string)
 		tag, _ = img["tag"].(string)
-	case string:
-		i := strings.LastIndex(img, ":")
-		if i < 0 || strings.Contains(img[i:], "/") {
-			return img, ""
+		if digest, _ := img["digest"].(string); digest != "" {
+			tag += "@" + digest
 		}
-		repo, tag = img[:i], img[i+1:]
+	case string:
+		var digest string
+		repo, tag, digest = splitImageRef(img)
+		if digest != "" {
+			tag += "@" + digest
+		}
 	default:
 		t.Fatalf("%s: unexpected image value %T", path, v)
 	}
@@ -128,6 +148,8 @@ func TestFoundationalImages_TagPinned(t *testing.T) {
 			switch {
 			case tag == "":
 				t.Errorf("tag is empty: the image would inherit the chart's default version")
+			case strings.HasPrefix(tag, "@"):
+				t.Errorf("image has a digest but no tag (%q): set the version tag too, so the version stays readable", tag)
 			case tag == "latest" || strings.HasPrefix(tag, "latest@"):
 				t.Errorf("tag is %q: a pin must name a version", tag)
 			}
@@ -165,6 +187,31 @@ func TestChartAppVersionMatchesImageTag(t *testing.T) {
 				if got := strings.TrimPrefix(tag, "v"); got != want {
 					t.Errorf("%s tag %q does not match apps/%s.yaml targetRevision %q: bump the image and the chart together", p, tag, tt.app, want)
 				}
+			}
+		})
+	}
+}
+
+func TestSplitImageRef(t *testing.T) {
+	const sum = "sha256:defcc385af0998a5e879d56c2760825cd6f107b2ddd62002166c3731f8173164"
+	tests := []struct {
+		ref, repo, tag, digest string
+	}{
+		{"docker.io/envoyproxy/gateway:v1.9.4", "docker.io/envoyproxy/gateway", "v1.9.4", ""},
+		{"docker.io/envoyproxy/gateway:v1.9.4@" + sum, "docker.io/envoyproxy/gateway", "v1.9.4", sum},
+		{"docker.io/envoyproxy/gateway@" + sum, "docker.io/envoyproxy/gateway", "", sum},
+		{"registry.local:5000/team/img:1.2.3", "registry.local:5000/team/img", "1.2.3", ""},
+		{"registry.local:5000/team/img", "registry.local:5000/team/img", "", ""},
+		{"registry.local:5000/team/img@" + sum, "registry.local:5000/team/img", "", sum},
+		{"registry.local:5000/team/img:latest@" + sum, "registry.local:5000/team/img", "latest", sum},
+		{"busybox", "busybox", "", ""},
+		{"busybox:1.36", "busybox", "1.36", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ref, func(t *testing.T) {
+			repo, tag, digest := splitImageRef(tt.ref)
+			if repo != tt.repo || tag != tt.tag || digest != tt.digest {
+				t.Errorf("splitImageRef(%q) = (%q, %q, %q), want (%q, %q, %q)", tt.ref, repo, tag, digest, tt.repo, tt.tag, tt.digest)
 			}
 		})
 	}
