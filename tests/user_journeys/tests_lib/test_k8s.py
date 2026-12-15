@@ -521,3 +521,100 @@ def test_wait_volume_bound_returns_without_reading_events_once_bound():
     cluster.core.read_namespaced_persistent_volume_claim.return_value = pvc
     ScratchNamespace(cluster, "nebari-journey-abcd1234").wait_volume_bound("data")
     cluster.core.list_namespaced_event.assert_not_called()
+
+
+def _claim(volume_name):
+    claim = MagicMock()
+    claim.spec.volume_name = volume_name
+    return claim
+
+
+def _ns_with_claims(*volume_names, patch_errors=None):
+    cluster = MagicMock()
+    cluster.core.list_namespaced_persistent_volume_claim.return_value = MagicMock(
+        items=[_claim(v) for v in volume_names]
+    )
+    patch_errors = patch_errors or {}
+
+    def patch(name, body):
+        if name in patch_errors:
+            raise ApiException(status=patch_errors[name], reason="Error")
+
+    cluster.core.patch_persistent_volume.side_effect = patch
+    return ScratchNamespace(cluster, "nebari-journey-abcd1234"), cluster
+
+
+def _patched_volumes(cluster):
+    return [
+        c.kwargs["name"] for c in cluster.core.patch_persistent_volume.call_args_list
+    ]
+
+
+def test_delete_sets_bound_volumes_to_be_deleted_before_the_namespace():
+    """A Retain class keeps the volume and its cloud storage after the claim
+    is gone, so the reclaim policy must change before the namespace goes."""
+    ns, cluster = _ns_with_claims("pv-a", "pv-b")
+    order = []
+    cluster.core.patch_persistent_volume.side_effect = lambda **kw: order.append(
+        "patch"
+    )
+    cluster.core.delete_namespace.side_effect = lambda **kw: order.append("delete")
+
+    assert ns.delete() == []
+
+    cluster.core.list_namespaced_persistent_volume_claim.assert_called_once_with(
+        namespace="nebari-journey-abcd1234"
+    )
+    for call in cluster.core.patch_persistent_volume.call_args_list:
+        assert call.kwargs["body"] == {
+            "spec": {"persistentVolumeReclaimPolicy": "Delete"}
+        }
+    assert order == ["patch", "patch", "delete"]
+
+
+@pytest.mark.parametrize(
+    "volumes,patch_errors,patched,unreclaimed",
+    [
+        ([], {}, [], []),
+        # An unbound claim has no volume to patch.
+        ([None, "pv-a"], {}, ["pv-a"], []),
+        # A volume already gone is the outcome teardown wanted.
+        (["pv-a"], {"pv-a": 404}, ["pv-a"], []),
+        # One volume that cannot be patched must not strand the rest.
+        (
+            ["pv-a", "pv-b"],
+            {"pv-a": 403},
+            ["pv-a", "pv-b"],
+            ["pv-a (403 Error)"],
+        ),
+    ],
+)
+def test_delete_reports_volumes_it_could_not_reclaim(
+    volumes, patch_errors, patched, unreclaimed
+):
+    ns, cluster = _ns_with_claims(*volumes, patch_errors=patch_errors)
+    assert ns.delete() == unreclaimed
+    assert _patched_volumes(cluster) == patched
+    cluster.core.delete_namespace.assert_called_once_with(
+        name="nebari-journey-abcd1234"
+    )
+
+
+def test_delete_still_deletes_the_namespace_when_claims_cannot_be_listed():
+    """Reclaiming runs during teardown, and an error there must not keep the
+    namespace around or replace the test's own result."""
+    ns, cluster = _ns_with_claims()
+    cluster.core.list_namespaced_persistent_volume_claim.side_effect = ApiException(
+        status=403, reason="Forbidden"
+    )
+    assert ns.delete() == ["namespace nebari-journey-abcd1234 (403 Forbidden)"]
+    cluster.core.patch_persistent_volume.assert_not_called()
+    cluster.core.delete_namespace.assert_called_once()
+
+
+def test_delete_treats_a_missing_namespace_as_nothing_to_reclaim():
+    ns, cluster = _ns_with_claims()
+    cluster.core.list_namespaced_persistent_volume_claim.side_effect = ApiException(
+        status=404, reason="Not Found"
+    )
+    assert ns.delete() == []

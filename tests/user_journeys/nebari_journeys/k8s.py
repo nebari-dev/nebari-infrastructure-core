@@ -180,12 +180,53 @@ class ScratchNamespace:
             body={"metadata": {"name": self.name, "labels": dict(JOURNEY_LABELS)}}
         )
 
-    def delete(self) -> None:
+    def delete(self) -> list[str]:
+        """Delete the namespace and the volumes its claims are bound to.
+
+        Returns the volumes that could not be set to be deleted, so the caller
+        can report what may be left behind.
+        """
+        unreclaimed = self.reclaim_volumes_on_delete()
         try:
             self.cluster.core.delete_namespace(name=self.name)
         except ApiException as exc:
             if exc.status != 404:
                 raise
+        return unreclaimed
+
+    def reclaim_volumes_on_delete(self) -> list[str]:
+        """Set every volume bound to a claim here to be deleted with its claim.
+
+        Classes with a Retain policy (Azure Files, for one) keep the volume
+        and its cloud storage after the claim is gone, and keep billing for
+        it on a cluster that outlives the run. Never raises: it runs during
+        teardown, and an error here must not replace the test's own result.
+        Returns the volumes it could not patch, or the namespace itself when
+        its claims could not be listed.
+        """
+        try:
+            claims = self.cluster.core.list_namespaced_persistent_volume_claim(
+                namespace=self.name
+            ).items
+        except ApiException as exc:
+            if exc.status == 404:
+                return []
+            return [f"namespace {self.name} ({exc.status} {exc.reason})"]
+
+        unreclaimed = []
+        for claim in claims:
+            volume = claim.spec.volume_name
+            if not volume:
+                continue
+            try:
+                self.cluster.core.patch_persistent_volume(
+                    name=volume,
+                    body={"spec": {"persistentVolumeReclaimPolicy": "Delete"}},
+                )
+            except ApiException as exc:
+                if exc.status != 404:
+                    unreclaimed.append(f"{volume} ({exc.status} {exc.reason})")
+        return unreclaimed
 
     def request_volume(
         self,
