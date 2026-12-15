@@ -1,11 +1,25 @@
 package quickstart
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/goccy/go-yaml"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/managedfields"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/argocd"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/nic"
 )
 
 func TestOptionsValidate(t *testing.T) {
@@ -43,46 +57,6 @@ func TestOptionsValidate(t *testing.T) {
 		})
 	}
 }
-
-func TestWriteIfAbsent(t *testing.T) {
-	tests := []struct {
-		name        string
-		existing    *string
-		wantWritten bool
-		wantContent string
-	}{
-		{name: "missing file is written", existing: nil, wantWritten: true, wantContent: "new"},
-		{name: "edited file is kept", existing: ptr("edited"), wantWritten: false, wantContent: "edited"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "pack.yaml")
-			if tt.existing != nil {
-				if err := os.WriteFile(path, []byte(*tt.existing), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			written, err := writeIfAbsent(path, []byte("new"))
-			if err != nil {
-				t.Fatalf("writeIfAbsent() error: %v", err)
-			}
-			if written != tt.wantWritten {
-				t.Errorf("writeIfAbsent() written = %v, want %v", written, tt.wantWritten)
-			}
-			got, err := os.ReadFile(path) //nolint:gosec // test-owned temp path
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != tt.wantContent {
-				t.Errorf("file content = %q, want %q", got, tt.wantContent)
-			}
-		})
-	}
-}
-
-func ptr(s string) *string { return &s }
 
 // TestRenderPacks_RetryIndefinitely verifies every pack Application retries
 // failed syncs without a limit and on the latest revision, like the
@@ -130,4 +104,188 @@ func TestRenderPacks_RetryIndefinitely(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRenderConfig renders the quickstart config for each port combination,
+// parses it the way `nic deploy` does and validates it, so a template change
+// that produces a broken config fails here instead of on a user's machine.
+func TestRenderConfig(t *testing.T) {
+	tests := []struct {
+		name          string
+		opts          Options
+		wantHTTPPort  any
+		wantHTTPSPort any
+	}{
+		{name: "default ports", opts: Options{Domain: DefaultDomain}},
+		{name: "http port only", opts: Options{Domain: DefaultDomain, HTTPPort: 8080}, wantHTTPPort: uint64(8080)},
+		{name: "https port only", opts: Options{Domain: DefaultDomain, HTTPSPort: 8443}, wantHTTPSPort: uint64(8443)},
+		{name: "both ports", opts: Options{Domain: DefaultDomain, HTTPPort: 8080, HTTPSPort: 8443}, wantHTTPPort: uint64(8080), wantHTTPSPort: uint64(8443)},
+		{name: "custom domain", opts: Options{Domain: "nebari.example.test"}},
+	}
+
+	ctx := context.Background()
+	client, err := nic.NewClient(ctx)
+	if err != nil {
+		t.Fatalf("nic.NewClient() error: %v", err)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content, err := RenderConfig(tt.opts)
+			if err != nil {
+				t.Fatalf("RenderConfig() error: %v", err)
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := config.ParseConfig(ctx, path)
+			if err != nil {
+				t.Fatalf("config.ParseConfig() error: %v\n%s", err, content)
+			}
+			if err := client.Validate(ctx, cfg); err != nil {
+				t.Fatalf("Validate() error: %v\n%s", err, content)
+			}
+
+			if cfg.ProjectName != ProjectName {
+				t.Errorf("project_name = %q, want %q", cfg.ProjectName, ProjectName)
+			}
+			if cfg.Domain != tt.opts.Domain {
+				t.Errorf("domain = %q, want %q", cfg.Domain, tt.opts.Domain)
+			}
+			if got := cfg.Cluster.ProviderName(); got != "local" {
+				t.Errorf("cluster provider = %q, want local", got)
+			}
+			if got := cfg.Repository.ProviderName(); got != "local" {
+				t.Errorf("repository provider = %q, want local", got)
+			}
+			if cfg.Certificate == nil || cfg.Certificate.Type != "selfsigned" {
+				t.Errorf("certificate = %+v, want type selfsigned", cfg.Certificate)
+			}
+
+			local := cfg.Cluster.ProviderConfig()
+			if got := local["http_port"]; got != tt.wantHTTPPort {
+				t.Errorf("cluster.local.http_port = %v (%T), want %v", got, got, tt.wantHTTPPort)
+			}
+			if got := local["https_port"]; got != tt.wantHTTPSPort {
+				t.Errorf("cluster.local.https_port = %v (%T), want %v", got, got, tt.wantHTTPSPort)
+			}
+		})
+	}
+}
+
+func TestApplyPacks(t *testing.T) {
+	packs, err := RenderPacks(DefaultDomain)
+	if err != nil {
+		t.Fatalf("RenderPacks() error: %v", err)
+	}
+	names, err := PackNames()
+	if err != nil {
+		t.Fatalf("PackNames() error: %v", err)
+	}
+
+	tests := []struct {
+		name string
+		// change runs between the first and second apply, as a user would
+		// between two quickstart runs.
+		change func(t *testing.T, apps dynamic.ResourceInterface)
+	}{
+		{
+			name:   "rerun with nothing changed",
+			change: func(*testing.T, dynamic.ResourceInterface) {},
+		},
+		{
+			name: "rerun resets an edited field",
+			change: func(t *testing.T, apps dynamic.ResourceInterface) {
+				app, err := apps.Get(context.Background(), names[0], metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := unstructured.SetNestedField(app.Object, "9.9.9", "spec", "source", "targetRevision"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := apps.Update(context.Background(), app, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "rerun re-creates a deleted pack",
+			change: func(t *testing.T, apps dynamic.ResourceInterface) {
+				if err := apps.Delete(context.Background(), names[0], metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			client := newFakeClient()
+			apps := client.Resource(argocd.ApplicationGVR).Namespace("argocd")
+
+			if err := applyPacks(ctx, client, packs); err != nil {
+				t.Fatalf("first applyPacks() error: %v", err)
+			}
+			want := targetRevisions(t, apps, names)
+
+			tt.change(t, apps)
+
+			if err := applyPacks(ctx, client, packs); err != nil {
+				t.Fatalf("second applyPacks() error: %v", err)
+			}
+			got := targetRevisions(t, apps, names)
+			for _, name := range names {
+				if got[name] != want[name] {
+					t.Errorf("%s targetRevision = %q, want %q", name, got[name], want[name])
+				}
+			}
+		})
+	}
+}
+
+func TestApplyPacksRejectsOtherKinds(t *testing.T) {
+	packs := map[string][]byte{
+		"configmap.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: argocd\n"),
+	}
+	err := applyPacks(context.Background(), newFakeClient(), packs)
+	if err == nil || !strings.Contains(err.Error(), `kind is "ConfigMap"`) {
+		t.Fatalf("applyPacks() error = %v, want one about the kind", err)
+	}
+}
+
+// newFakeClient returns a fake dynamic client backed by a field-managed
+// tracker, since the plain fake treats an apply as a patch of an existing
+// object.
+func newFakeClient() *dynamicfake.FakeDynamicClient {
+	scheme := runtime.NewScheme()
+	gv := argocd.ApplicationGVR.GroupVersion()
+	scheme.AddKnownTypeWithName(gv.WithKind("Application"), &unstructured.Unstructured{})
+	scheme.AddKnownTypeWithName(gv.WithKind("ApplicationList"), &unstructured.UnstructuredList{})
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme,
+		map[schema.GroupVersionResource]string{argocd.ApplicationGVR: "ApplicationList"})
+	tracker := k8stesting.NewFieldManagedObjectTracker(scheme, unstructured.UnstructuredJSONScheme, managedfields.NewDeducedTypeConverter())
+	client.PrependReactor("*", "*", k8stesting.ObjectReaction(tracker))
+	return client
+}
+
+// targetRevisions returns each pack's spec.source.targetRevision, failing the
+// test if a pack is missing.
+func targetRevisions(t *testing.T, apps dynamic.ResourceInterface, names []string) map[string]string {
+	t.Helper()
+	revs := make(map[string]string, len(names))
+	for _, name := range names {
+		app, err := apps.Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("get %s: %v", name, err)
+		}
+		rev, _, err := unstructured.NestedString(app.Object, "spec", "source", "targetRevision")
+		if err != nil {
+			t.Fatal(err)
+		}
+		revs[name] = rev
+	}
+	return revs
 }

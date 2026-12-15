@@ -11,9 +11,9 @@ quickstart writes a regular NIC config file (config.yaml by default) and
 deploys it. Afterwards, edit that file and run 'nic deploy' to change the
 cluster, or run 'nic destroy' to delete it.
 
-The software packs are written into the local GitOps repository, where ArgoCD
-installs them. Edit or delete those files and commit the change to change or
-remove the packs.
+The software packs are applied directly to the cluster as Argo CD
+Applications, not committed to the GitOps repository. Running quickstart again
+resets them to their defaults.
 
 Use --dry-run to write the config file without deploying.
 

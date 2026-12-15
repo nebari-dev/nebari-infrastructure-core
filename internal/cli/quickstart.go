@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -47,9 +46,9 @@ quickstart writes a regular NIC config file (config.yaml by default) and
 deploys it. Afterwards, edit that file and run 'nic deploy' to change the
 cluster, or run 'nic destroy' to delete it.
 
-The software packs are written into the local GitOps repository, where ArgoCD
-installs them. Edit or delete those files and commit the change to change or
-remove the packs.
+The software packs are applied directly to the cluster as Argo CD
+Applications, not committed to the GitOps repository. Running quickstart again
+resets them to their defaults.
 
 Use --dry-run to write the config file without deploying.`,
 		RunE: runQuickstart,
@@ -152,26 +151,22 @@ func runQuickstart(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	repoDir := config.DefaultLocalRepositoryPath(cfg.ProjectName)
-	if err := quickstart.InstallPacks(ctx, repoDir, packs); err != nil {
+	kubeconfig, err := client.Kubeconfig(ctx, cfg)
+	if err != nil {
 		span.RecordError(err)
 		return fmt.Errorf("install software packs: %w", err)
 	}
-	slog.Info("Added software packs to the GitOps repository", "path", repoDir)
-
-	// ArgoCD picks the packs up at its next poll anyway, so a failed refresh
-	// only delays them.
-	if kubeconfig, err := client.Kubeconfig(ctx, cfg); err != nil {
-		slog.Warn("Could not refresh ArgoCD, packs will sync at the next poll", "error", err)
-	} else if err := quickstart.RefreshRoot(ctx, kubeconfig); err != nil {
-		slog.Warn("Could not refresh ArgoCD, packs will sync at the next poll", "error", err)
+	if err := quickstart.ApplyPacks(ctx, kubeconfig, packs); err != nil {
+		span.RecordError(err)
+		return fmt.Errorf("install software packs: %w", err)
 	}
+	slog.Info("Applied the software packs to the cluster")
 
 	cleanup()
 
 	// The summary replaces nic deploy's Argo CD, Keycloak and DNS boxes, which
 	// describe steps a quickstart user doesn't need.
-	printQuickstartSummary(cfg, result, quickstartOut, filepath.Join(repoDir, quickstart.AppsDir))
+	printQuickstartSummary(cfg, result, quickstartOut)
 	if dnsErr != nil {
 		gatewayAddress := kindGatewayAddress
 		if result.LBEndpoint != nil && result.LBEndpoint.IP != "" {
@@ -252,7 +247,7 @@ func writeQuickstartConfig(path string, content []byte, force bool) error {
 	return nil
 }
 
-func printQuickstartSummary(cfg *config.NebariConfig, result *nic.DeployResult, configPath, packsDir string) {
+func printQuickstartSummary(cfg *config.NebariConfig, result *nic.DeployResult, configPath string) {
 	port := ""
 	if result.LBEndpoint != nil && result.LBEndpoint.Port != 0 && result.LBEndpoint.Port != 443 {
 		port = fmt.Sprintf(":%d", result.LBEndpoint.Port)
@@ -281,12 +276,8 @@ func printQuickstartSummary(cfg *config.NebariConfig, result *nic.DeployResult, 
 	fmt.Println("  cluster signs its own certificates. This is expected for a local cluster.")
 	fmt.Println("  Choose to continue (\"Advanced\", then \"Proceed\"), once for each app.")
 	fmt.Println()
-	fmt.Println("  The software packs are Argo CD Applications in the local GitOps repository:")
-	fmt.Println()
-	fmt.Printf("    %s\n", packsDir)
-	fmt.Println()
-	fmt.Println("  To change or remove a pack, edit or delete its file and commit the change")
-	fmt.Println("  there. Argo CD only sees committed changes.")
+	fmt.Println("  The software packs were applied directly to the cluster as Argo CD")
+	fmt.Println("  Applications, not committed to the GitOps repository.")
 	fmt.Println()
 	fmt.Println("  Sign-in credentials:")
 	fmt.Println()

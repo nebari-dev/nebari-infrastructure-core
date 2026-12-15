@@ -2,50 +2,43 @@
 // `nic quickstart` deploys: a local kind cluster with Nebi and the Data
 // Science Pack installed on top.
 //
-// The pack Applications are written into the GitOps repository's apps/
-// directory, where nebari-root syncs them. That directory belongs to NIC's
-// foundational apps and is not where packs should live long term; it is used
-// here because it needs no change to how NIC lays out the repository.
+// The pack Applications are applied directly to the cluster, not committed to
+// the GitOps repository. See ApplyPacks.
 package quickstart
 
 import (
 	"bytes"
 	"context"
 	"embed"
-	"errors"
 	"fmt"
 	"io/fs"
-	"os"
+	"maps"
 	"path"
-	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	yamlserializer "k8s.io/apimachinery/pkg/runtime/serializer/yaml"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/argocd"
-	"github.com/nebari-dev/nebari-infrastructure-core/pkg/git"
 )
-
-// AppsDir is the directory of the GitOps repository the packs are written to.
-const AppsDir = "apps"
 
 const (
 	// ProjectName is the project_name of the quickstart cluster. It is fixed so
-	// re-running the quickstart reuses the same kind cluster and GitOps repository.
+	// re-running the quickstart reuses the same kind cluster.
 	ProjectName = "nebari-quickstart"
 	// DefaultDomain resolves every subdomain to 127.0.0.1 through public DNS, so
 	// no /etc/hosts edits are needed.
 	DefaultDomain = "nebari.lvh.me"
 
-	packsDir   = "templates/packs"
-	commitMsg  = "Add quickstart software packs"
-	rootApp    = "nebari-root"
-	argocdNS   = "argocd"
-	refreshKey = "argocd.argoproj.io/refresh"
+	packsDir = "templates/packs"
+	// fieldManager owns the pack fields quickstart applies.
+	fieldManager = "nic-quickstart"
 )
 
 //go:embed templates
@@ -137,79 +130,45 @@ func PackNames() ([]string, error) {
 	return names, nil
 }
 
-// InstallPacks writes packs into the apps/ directory of the local GitOps
-// repository at repoDir and commits them. A pack whose file already exists is
-// left alone, so a rerun keeps the user's edits. A deleted pack file is
-// written again, since nothing records that it was deleted.
-func InstallPacks(ctx context.Context, repoDir string, packs map[string][]byte) error {
+// ApplyPacks server-side applies the pack Applications to the cluster that
+// kubeconfig points at. They are applied directly rather than committed to the
+// GitOps repository: a quickstart cluster is throwaway, and Argo CD still syncs
+// each pack from its pinned chart under the nebari-apps project. The apply
+// forces ownership of the fields the templates set, so a rerun resets edits
+// made to them in the cluster and re-creates a deleted pack.
+func ApplyPacks(ctx context.Context, kubeconfig []byte, packs map[string][]byte) error {
 	tracer := otel.Tracer("nebari-infrastructure-core")
-	ctx, span := tracer.Start(ctx, "quickstart.InstallPacks")
+	ctx, span := tracer.Start(ctx, "quickstart.ApplyPacks")
 	defer span.End()
 
-	span.SetAttributes(
-		attribute.String("repo_dir", repoDir),
-		attribute.Int("pack_count", len(packs)),
-	)
-
-	client := git.NewClient("", "")
-	if err := client.Init(ctx, repoDir); err != nil {
-		span.RecordError(err)
-		return fmt.Errorf("open GitOps repository: %w", err)
-	}
-
-	for name, content := range packs {
-		dest := filepath.Join(client.WorkDir(), AppsDir, name)
-		// The pack files are the user's to edit, so a rerun only writes the
-		// ones that don't exist yet.
-		written, err := writeIfAbsent(dest, content)
-		if err != nil {
-			span.RecordError(err)
-			return fmt.Errorf("write %s: %w", dest, err)
-		}
-		span.SetAttributes(attribute.Bool("pack."+name+".written", written))
-	}
-
-	if err := client.Commit(ctx, commitMsg); err != nil {
-		span.RecordError(err)
-		return err
-	}
-	return nil
-}
-
-// writeIfAbsent writes content to path only if the file doesn't exist, and
-// reports whether it wrote it. O_EXCL makes the check and the create one step.
-func writeIfAbsent(path string, content []byte) (bool, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, git.GitOpsFileMode) //nolint:gosec // path is inside the GitOps repo
-	if errors.Is(err, fs.ErrExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if _, err := f.Write(content); err != nil {
-		_ = f.Close()
-		return false, err
-	}
-	return true, f.Close()
-}
-
-// RefreshRoot asks ArgoCD to re-read the GitOps repository for nebari-root
-// now, instead of at its next poll, so the packs start syncing right away.
-func RefreshRoot(ctx context.Context, kubeconfig []byte) error {
-	tracer := otel.Tracer("nebari-infrastructure-core")
-	ctx, span := tracer.Start(ctx, "quickstart.RefreshRoot")
-	defer span.End()
+	span.SetAttributes(attribute.Int("pack_count", len(packs)))
 
 	client, err := argocd.NewDynamicClient(kubeconfig)
 	if err != nil {
 		span.RecordError(err)
 		return err
 	}
-	patch := fmt.Appendf(nil, `{"metadata":{"annotations":{%q:"normal"}}}`, refreshKey)
-	if _, err := client.Resource(argocd.ApplicationGVR).Namespace(argocdNS).
-		Patch(ctx, rootApp, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+	if err := applyPacks(ctx, client, packs); err != nil {
 		span.RecordError(err)
-		return fmt.Errorf("refresh %s: %w", rootApp, err)
+		return err
+	}
+	return nil
+}
+
+func applyPacks(ctx context.Context, client dynamic.Interface, packs map[string][]byte) error {
+	decoder := yamlserializer.NewDecodingSerializer(unstructured.UnstructuredJSONScheme)
+	for _, name := range slices.Sorted(maps.Keys(packs)) {
+		obj := &unstructured.Unstructured{}
+		if _, _, err := decoder.Decode(packs[name], nil, obj); err != nil {
+			return fmt.Errorf("decode %s: %w", name, err)
+		}
+		if obj.GetKind() != "Application" {
+			return fmt.Errorf("%s: kind is %q, want Application", name, obj.GetKind())
+		}
+		if _, err := client.Resource(argocd.ApplicationGVR).Namespace(obj.GetNamespace()).
+			Apply(ctx, obj.GetName(), obj, metav1.ApplyOptions{FieldManager: fieldManager, Force: true}); err != nil {
+			return fmt.Errorf("apply %s: %w", name, err)
+		}
 	}
 	return nil
 }
