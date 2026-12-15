@@ -2,7 +2,6 @@ package argocd
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -248,98 +247,65 @@ func TestConfigureRepoHostKeys(t *testing.T) {
 	)
 
 	tests := []struct {
-		name       string
-		src        repository.Source
-		lookup     func(context.Context, string) ([]string, error)
-		values     map[string]any
-		wantExtra  string
-		wantLookup bool
-		wantErr    bool
+		name      string
+		src       repository.Source
+		values    map[string]any
+		wantExtra string
 	}{
 		{
-			name:       "SSH auth adds the host key to extraHosts",
-			src:        repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k"}},
-			lookup:     func(context.Context, string) ([]string, error) { return []string{hostKey}, nil },
-			values:     map[string]any{},
-			wantExtra:  hostKey + "\n",
-			wantLookup: true,
+			name:      "SSH auth adds the host key to extraHosts",
+			src:       repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k", KnownHosts: []string{hostKey}}},
+			values:    map[string]any{},
+			wantExtra: hostKey + "\n",
 		},
 		{
 			name: "existing extraHosts are kept",
-			src:  repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k"}},
-			lookup: func(context.Context, string) ([]string, error) {
-				return []string{hostKey}, nil
-			},
+			src:  repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k", KnownHosts: []string{hostKey}}},
 			values: map[string]any{"configs": map[string]any{"ssh": map[string]any{
 				"extraHosts": "other.example ssh-ed25519 AAAAother",
 			}}},
-			wantExtra:  "other.example ssh-ed25519 AAAAother\n" + hostKey + "\n",
-			wantLookup: true,
+			wantExtra: "other.example ssh-ed25519 AAAAother\n" + hostKey + "\n",
 		},
 		{
-			name:       "ArgoCD read credentials decide: token read auth needs no host key",
-			src:        repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k"}, ReadAuth: repository.TokenAuth{Token: "t"}},
-			values:     map[string]any{},
-			wantLookup: false,
+			name: "ArgoCD read credentials decide: their keys are used",
+			src: repository.RemoteSource{
+				URL:      repoURL,
+				PushAuth: repository.SSHKeyAuth{Key: "push", KnownHosts: []string{"push.example ssh-ed25519 AAAApush"}},
+				ReadAuth: repository.SSHKeyAuth{Key: "read", KnownHosts: []string{hostKey}},
+			},
+			values:    map[string]any{},
+			wantExtra: hostKey + "\n",
 		},
 		{
-			name:       "token auth is a no-op",
-			src:        repository.RemoteSource{URL: "https://git.internal.example/org/repo.git", PushAuth: repository.TokenAuth{Token: "t"}},
-			values:     map[string]any{},
-			wantLookup: false,
+			name:   "ArgoCD read credentials decide: token read auth needs no host key",
+			src:    repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k", KnownHosts: []string{hostKey}}, ReadAuth: repository.TokenAuth{Token: "t"}},
+			values: map[string]any{},
 		},
 		{
-			name:       "insecure_skip_host_key_verification is a no-op",
-			src:        repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k", InsecureSkipHostKeyVerification: true}},
-			values:     map[string]any{},
-			wantLookup: false,
+			name:   "token auth is a no-op",
+			src:    repository.RemoteSource{URL: "https://git.internal.example/org/repo.git", PushAuth: repository.TokenAuth{Token: "t"}},
+			values: map[string]any{},
 		},
 		{
-			name:       "local repository is a no-op",
-			src:        repository.LocalSource{Dir: "/tmp/gitops"},
-			values:     map[string]any{},
-			wantLookup: false,
+			name:   "insecure_skip_host_key_verification is a no-op",
+			src:    repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k", InsecureSkipHostKeyVerification: true, KnownHosts: []string{hostKey}}},
+			values: map[string]any{},
 		},
 		{
-			name:       "no known_hosts entry leaves values unchanged",
-			src:        repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k"}},
-			lookup:     func(context.Context, string) ([]string, error) { return []string{}, nil },
-			values:     map[string]any{},
-			wantLookup: true,
+			name:   "local repository is a no-op",
+			src:    repository.LocalSource{Dir: "/tmp/gitops"},
+			values: map[string]any{},
 		},
 		{
-			name:       "lookup error is returned",
-			src:        repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k"}},
-			lookup:     func(context.Context, string) ([]string, error) { return nil, errors.New("boom") },
-			values:     map[string]any{},
-			wantLookup: true,
-			wantErr:    true,
+			name:   "no known hosts leaves values unchanged",
+			src:    repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k"}},
+			values: map[string]any{},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			called := false
-			orig := lookupKnownHosts
-			t.Cleanup(func() { lookupKnownHosts = orig })
-			lookupKnownHosts = func(ctx context.Context, url string) ([]string, error) {
-				called = true
-				if url != repoURL {
-					t.Errorf("lookup url = %q, want %q", url, repoURL)
-				}
-				if tt.lookup == nil {
-					t.Fatal("unexpected known_hosts lookup")
-				}
-				return tt.lookup(ctx, url)
-			}
-
-			err := configureRepoHostKeys(context.Background(), tt.src, tt.values)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("configureRepoHostKeys() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if called != tt.wantLookup {
-				t.Errorf("lookup called = %v, want %v", called, tt.wantLookup)
-			}
+			configureRepoHostKeys(context.Background(), tt.src, tt.values)
 
 			var got string
 			if configs, ok := tt.values["configs"].(map[string]any); ok {

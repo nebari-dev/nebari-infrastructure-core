@@ -11,7 +11,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/nebari-dev/nebari-infrastructure-core/pkg/git"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/repository"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/status"
 )
@@ -99,50 +98,40 @@ func ConfigureGitRepoAccess(ctx context.Context, client kubernetes.Interface, sr
 	return nil
 }
 
-// lookupKnownHosts returns known_hosts lines for a repository URL. It is a
-// variable so tests can substitute a fake.
-var lookupKnownHosts = git.KnownHostsLines
-
-// configureRepoHostKeys hands the GitOps repository's SSH host key to Argo CD.
+// configureRepoHostKeys hands the GitOps repository's SSH host keys to Argo CD.
 //
-// NIC verifies the Git server's host key against the local known_hosts files
-// before it pushes. Argo CD's repo-server has its own known hosts list, which
-// only ships keys for a few public forges (github.com, gitlab.com, ...). For
-// any other SSH host (a self-hosted GitLab or Gitea, typical on-premises) the
-// repo-server refuses the connection with "knownhosts: key is unknown" and
-// nothing deploys. This copies the keys NIC already trusts for that host into
-// the chart's configs.ssh.extraHosts, so both clients trust the same keys.
+// Argo CD's repo-server only ships keys for a few public forges (github.com,
+// gitlab.com, ...). For any other SSH host (a self-hosted GitLab or Gitea,
+// typical on-premises) it refuses the connection with "knownhosts: key is
+// unknown" and nothing deploys. This appends the keys the repository provider
+// resolved (repository.SSHKeyAuth.KnownHosts) to the chart's
+// configs.ssh.extraHosts.
 //
 // It is a no-op for local repositories, token (HTTPS) auth, and when
 // insecure_skip_host_key_verification is set (ConfigureGitRepoAccess marks the
 // repository insecure instead). Must run before InstallHelm.
-func configureRepoHostKeys(ctx context.Context, src repository.Source, values map[string]any) error {
+func configureRepoHostKeys(ctx context.Context, src repository.Source, values map[string]any) {
 	tracer := otel.Tracer("nebari-infrastructure-core")
 	ctx, span := tracer.Start(ctx, "argocd.configureRepoHostKeys")
 	defer span.End()
 
 	remote, ok := src.(repository.RemoteSource)
 	if !ok {
-		return nil
+		return
 	}
 	auth, ok := remote.ArgoCDAuth().(repository.SSHKeyAuth)
 	if !ok || auth.InsecureSkipHostKeyVerification {
-		return nil
+		return
 	}
 
-	lines, err := lookupKnownHosts(ctx, remote.URL)
-	if err != nil {
-		span.RecordError(err)
-		return fmt.Errorf("look up known_hosts entries for the GitOps repository: %w", err)
-	}
-	span.SetAttributes(attribute.Int("host_keys", len(lines)))
-	if len(lines) == 0 {
+	span.SetAttributes(attribute.Int("host_keys", len(auth.KnownHosts)))
+	if len(auth.KnownHosts) == 0 {
 		status.Send(ctx, status.NewUpdate(status.LevelWarning,
 			"No known_hosts entry for the GitOps repository host; Argo CD may be unable to read it").
 			WithResource("argocd").
 			WithAction("host-keys-missing").
 			WithMetadata("repo_url", remote.URL))
-		return nil
+		return
 	}
 
 	configs, ok := values["configs"].(map[string]any)
@@ -159,13 +148,12 @@ func configureRepoHostKeys(ctx context.Context, src repository.Source, values ma
 	if extra != "" && !strings.HasSuffix(extra, "\n") {
 		extra += "\n"
 	}
-	sshValues["extraHosts"] = extra + strings.Join(lines, "\n") + "\n"
+	sshValues["extraHosts"] = extra + strings.Join(auth.KnownHosts, "\n") + "\n"
 
 	status.Send(ctx, status.NewUpdate(status.LevelInfo, "Added the GitOps repository host key to Argo CD known hosts").
 		WithResource("argocd").
 		WithAction("host-keys-configured").
-		WithMetadata("keys", fmt.Sprintf("%d", len(lines))))
-	return nil
+		WithMetadata("keys", fmt.Sprintf("%d", len(auth.KnownHosts))))
 }
 
 // ConfigureOCIAccess configures Argo CD to allow unauthenticated access to OCI registries

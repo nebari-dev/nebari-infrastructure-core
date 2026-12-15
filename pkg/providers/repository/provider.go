@@ -44,6 +44,12 @@ type SSHKeyAuth struct {
 	// for ephemeral environments (e.g. CI) where maintaining a known_hosts
 	// file is impractical.
 	InsecureSkipHostKeyVerification bool
+
+	// KnownHosts are known_hosts lines for the repository's SSH host, which
+	// in-cluster clients such as Argo CD use to verify it. Providers resolve
+	// them in Provision; empty when no entry was found or when host key
+	// verification is skipped.
+	KnownHosts []string
 }
 
 func (TokenAuth) isAuth()  {}
