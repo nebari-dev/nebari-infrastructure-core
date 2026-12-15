@@ -1,8 +1,6 @@
 module "aks_cluster" {
-  # TODO: switch back to the registry once the node subnet service endpoint
-  # change (nebari-dev/terraform-azurerm-aks-cluster, branch
-  # feat/node-subnet-storage-endpoint) is released.
-  source = "git::https://github.com/nebari-dev/terraform-azurerm-aks-cluster.git?ref=ea1024722a4660be7c7896294b4513a2179396f0"
+  source  = "nebari-dev/aks-cluster/azurerm"
+  version = "0.4.0"
 
   project_name                  = var.project_name
   location                      = var.location
