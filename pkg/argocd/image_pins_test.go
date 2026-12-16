@@ -47,9 +47,7 @@ func lookupPath(m map[string]any, path string) (any, error) {
 // registries with a port ("host:5000/img:tag"): the digest is cut off first,
 // then the tag is the part after the last ":" that follows the last "/".
 func splitImageRef(ref string) (repo, tag, digest string) {
-	if at := strings.Index(ref, "@"); at >= 0 {
-		ref, digest = ref[:at], ref[at+1:]
-	}
+	ref, digest, _ = strings.Cut(ref, "@")
 	slash := strings.LastIndex(ref, "/")
 	if colon := strings.LastIndex(ref, ":"); colon > slash {
 		return ref[:colon], ref[colon+1:], digest

@@ -1,6 +1,6 @@
 # Bumping a pinned image
 
-NIC sets the version of every foundational image it deploys in its own values, instead of inheriting each chart's default. This page is the procedure for changing one. [Foundational software, §10.9](../design-doc/implementation/10-foundational-software.md#109-versions) says where the versions live.
+NIC sets the image tag of its foundational Argo CD apps in its own values, instead of inheriting each chart's default. Images that still come from upstream charts or controllers (Argo CD and its Redis, the landing page chart's redis, kubectl and busybox, and the Envoy proxy and ratelimit images) are not covered here.
 
 ## Images that follow their chart
 

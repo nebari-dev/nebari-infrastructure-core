@@ -162,4 +162,4 @@ Versions are pinned in two places:
 
 For charts whose image version follows the chart (cert-manager, Envoy Gateway, trust-manager, the OpenTelemetry Collector, nebari-operator and the landing page), a bump changes both places in one change; `TestChartAppVersionMatchesImageTag` fails if they disagree. CloudNativePG, Keycloak and trust-manager's CA package (`defaultPackageImage`) are versioned apart from their charts. See [Bumping a pinned image](../../operations/image-pins.md) for the procedure.
 
-A bump reaches a deployed cluster on the next `nic deploy` or `argocd app sync`.
+New clusters get a bump on their first `nic deploy`. On an existing cluster, run `nic deploy --regen-apps` so the GitOps repository is rewritten; Argo CD then syncs the change. A plain `nic deploy` skips manifest generation once the repository is bootstrapped.
