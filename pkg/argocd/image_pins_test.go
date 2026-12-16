@@ -170,7 +170,8 @@ func TestFoundationalImages_TagPinned(t *testing.T) {
 // pinnedImages entries with an app set. CloudNativePG (chart 0.29.0 ships
 // operator 1.30.0), Keycloak (chart 7.1.6), trust-pkg (its own release
 // train) and the OpenTelemetry Collector (chart version equals appVersion
-// only for 0.136.0 through 0.149.0) are versioned apart from their charts.
+// only for some releases from 0.136.0 to 0.149.0) are versioned apart from
+// their charts.
 // The CloudNativePG, trust-pkg and collector entries leave app empty and are
 // skipped here; Keycloak's server image has its own test.
 func TestChartAppVersionMatchesImageTag(t *testing.T) {

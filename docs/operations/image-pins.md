@@ -19,7 +19,7 @@ The Envoy data-plane proxy image is not set in NIC's values: the Envoy Gateway c
 | Image | Where | Notes |
 |---|---|---|
 | CloudNativePG operator | `values/cloudnative-pg/base.yaml` `image.tag` | Chart 0.29.0 ships operator 1.30.0. Check the chart's `appVersion` when bumping either. |
-| OpenTelemetry Collector | `values/opentelemetry-collector/base.yaml` `image.tag` | Chart 0.143.0 ships collector 0.143.0, but chart version equals `appVersion` only for 0.136.0 through 0.149.0; chart 0.185.0 ships collector 0.167.0. Check the chart's `appVersion` when bumping either. |
+| OpenTelemetry Collector | `values/opentelemetry-collector/base.yaml` `image.tag` | Chart 0.143.0 ships collector 0.143.0, but chart version equals `appVersion` only for some releases from 0.136.0 to 0.149.0 (not, for example, 0.143.1 or 0.146.0), and chart 0.185.0 ships collector 0.167.0. Check the chart's `appVersion` when bumping either. |
 | Keycloak server | `values/keycloak/base.yaml` `image.tag` | `TestKeycloakTemplate_ImagePin` asserts the exact tag, so update it too. Minor upgrades run schema migrations; back up the database first. |
 | Keycloak realm setup | `manifests/keycloak/realm-setup-job.yaml` `image` | |
 | Keycloak database | `manifests/keycloak/keycloak-db-cluster.yaml` `imageName` | Changing it restarts the Keycloak database. |
