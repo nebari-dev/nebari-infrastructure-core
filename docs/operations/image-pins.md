@@ -7,7 +7,7 @@ NIC sets the image tag of its foundational Argo CD apps in its own values, inste
 cert-manager (five images), Envoy Gateway (control plane), trust-manager, the OpenTelemetry Collector, nebari-operator and the landing page (frontend and webapi) run the image version that matches their chart. Bump both in one change:
 
 1. Change `targetRevision` in `pkg/argocd/templates/apps/<app>.yaml`.
-2. Change the image `tag` in `pkg/argocd/templates/values/<app>/base.yaml` to the chart's `appVersion` (keep or drop the leading `v` to match the image's own tags).
+2. Change the image `tag` in `pkg/argocd/templates/values/<app>/base.yaml` to match the chart version in `targetRevision` (for these charts it equals the chart's `appVersion`; keep or drop the leading `v` to match the image's own tags).
 3. Check the new chart's `values.yaml` for renamed image keys.
 4. Run `go test ./pkg/argocd/`. `TestChartAppVersionMatchesImageTag` fails if a tag and its chart disagree, and `TestFoundationalImages_TagPinned` fails if a pin is removed or set to `latest`.
 5. Run `make images-list` and check the new version shows with SET BY `NIC`.
