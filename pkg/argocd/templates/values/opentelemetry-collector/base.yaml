@@ -1,6 +1,8 @@
 # Pinned to the chart's appVersion instead of an empty tag (which inherits
-# it), so the collector version is set and reviewed here. Bump it together
-# with targetRevision in apps/opentelemetry-collector.yaml.
+# it), so the collector version is set and reviewed here. The collector is
+# versioned apart from its chart (chart 0.143.0 ships 0.143.0, but chart
+# 0.185.0 ships 0.167.0). Check the chart's appVersion when bumping either
+# (see apps/opentelemetry-collector.yaml).
 image:
   repository: otel/opentelemetry-collector-k8s
   tag: "0.143.0"

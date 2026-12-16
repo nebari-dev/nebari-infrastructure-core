@@ -4,10 +4,10 @@ NIC sets the image tag of its foundational Argo CD apps in its own values, inste
 
 ## Images that follow their chart
 
-cert-manager (five images), Envoy Gateway (control plane), trust-manager, the OpenTelemetry Collector, nebari-operator and the landing page (frontend and webapi) run the image version that matches their chart. Bump both in one change:
+cert-manager (five images), Envoy Gateway (control plane), trust-manager, nebari-operator and the landing page (frontend and webapi) run the image version that matches their chart. Bump both in one change:
 
 1. Change `targetRevision` in `pkg/argocd/templates/apps/<app>.yaml`.
-2. Change the image `tag` in `pkg/argocd/templates/values/<app>/base.yaml` to match the chart version in `targetRevision` (for these charts it equals the chart's `appVersion`; keep or drop the leading `v` to match the image's own tags).
+2. Change the image `tag` in `pkg/argocd/templates/values/<app>/base.yaml` to match the chart version in `targetRevision` (for these charts the chart version equals the chart's `appVersion`; keep or drop the leading `v` to match the image's own tags).
 3. Check the new chart's `values.yaml` for renamed image keys.
 4. Run `go test ./pkg/argocd/`. `TestChartAppVersionMatchesImageTag` fails if a tag and its chart disagree, and `TestFoundationalImages_TagPinned` fails if a pin is removed or set to `latest`.
 5. Run `make images-list` and check the new version shows with SET BY `NIC`.
@@ -19,6 +19,7 @@ The Envoy data-plane proxy image is not set in NIC's values: the Envoy Gateway c
 | Image | Where | Notes |
 |---|---|---|
 | CloudNativePG operator | `values/cloudnative-pg/base.yaml` `image.tag` | Chart 0.29.0 ships operator 1.30.0. Check the chart's `appVersion` when bumping either. |
+| OpenTelemetry Collector | `values/opentelemetry-collector/base.yaml` `image.tag` | Chart 0.143.0 ships collector 0.143.0, but chart version equals `appVersion` only for 0.136.0 through 0.149.0; chart 0.185.0 ships collector 0.167.0. Check the chart's `appVersion` when bumping either. |
 | Keycloak server | `values/keycloak/base.yaml` `image.tag` | `TestKeycloakTemplate_ImagePin` asserts the exact tag, so update it too. Minor upgrades run schema migrations; back up the database first. |
 | Keycloak realm setup | `manifests/keycloak/realm-setup-job.yaml` `image` | |
 | Keycloak database | `manifests/keycloak/keycloak-db-cluster.yaml` `imageName` | Changing it restarts the Keycloak database. |
