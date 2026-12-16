@@ -42,8 +42,8 @@ type renderer struct {
 }
 
 // target is one Helm source of one Argo CD Application: a chart fetched at its
-// pinned version, plus the NIC values Argo CD would pass to it. Recorded for a
-// later re-render step (phase 2's plan); nothing in this phase reads it.
+// pinned version, plus the NIC values Argo CD would pass to it. The plan
+// command re-renders the same chart with changed values to check each change.
 type target struct {
 	label     string // where it comes from, for reports
 	chartPath string // local copy of the chart

@@ -1,4 +1,4 @@
-.PHONY: help build test test-unit test-integration test-coverage test-race clean fmt vet lint vuln install pre-commit release-snapshot docs starters tofu-lock images-list images-scan
+.PHONY: help build test test-unit test-integration test-coverage test-race clean fmt vet lint vuln install pre-commit release-snapshot docs starters tofu-lock images-list images-plan images-scan
 
 # Variables
 BINARY_NAME=nic
@@ -33,6 +33,9 @@ starters: ## Generate the Nebi starter workspaces into dist/starters
 
 images-list: ## List rendered images and who sets them (needs network for chart repos)
 	go run ./cmd/imagepin list
+
+images-plan: ## Show the validated changes to pin NIC-set images by digest, except those in Go code (read-only; needs network for chart repos and image registries)
+	go run ./cmd/imagepin plan
 
 images-scan: ## Render NIC, list the rendered images and scan them with Trivy, as CI does (needs network, trivy, jq)
 	@rm -rf dist/image-scan && mkdir -p dist/image-scan
