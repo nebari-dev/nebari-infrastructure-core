@@ -5,8 +5,18 @@ frontend:
     realm: "{{ .KeycloakRealm }}"
   oauth2Proxy:
     oidcIssuerUrl: "{{ .KeycloakIssuerURL }}/realms/{{ .KeycloakRealm }}"
+  # Pinned to the chart's appVersion (chart v0.1.6 ships 0.1.6) instead of
+  # inheriting it, so the version is set here and can never fall back to
+  # latest. Bump frontend and webapi with targetRevision in
+  # apps/nebari-landingpage.yaml.
+  image:
+    repository: quay.io/nebari/nebari-landing
+    tag: "0.1.6"
 
 webapi:
+  image:
+    repository: quay.io/nebari/nebari-webapi
+    tag: "0.1.6"
   keycloak:
     # In-cluster URL for JWK fetching (fast, no TLS hop).
     url: "{{ .KeycloakServiceURL }}"

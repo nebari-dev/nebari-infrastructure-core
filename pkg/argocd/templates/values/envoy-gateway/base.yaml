@@ -1,3 +1,12 @@
+# The control plane image is pinned to the chart version (gateway-helm
+# v1.9.4 runs gateway v1.9.4) so a chart bump and an image bump can't drift
+# apart; bump it together with targetRevision in apps/envoy-gateway.yaml.
+# The data-plane proxy image is not set here: the controller's built-in
+# default (distroless-v1.39.6 in v1.9.4) applies.
+global:
+  images:
+    envoyGateway:
+      image: docker.io/envoyproxy/gateway:v1.9.4
 config:
   envoyGateway:
     gateway:

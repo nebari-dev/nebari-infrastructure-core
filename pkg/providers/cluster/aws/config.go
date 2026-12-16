@@ -81,6 +81,7 @@ type AWSLoadBalancerControllerConfig struct {
 // defaultLBCChartVersion pins the aws-load-balancer-controller Helm chart.
 // 3.4.3 fixes GHSA-8hm3-878p-6823 (panic, 3.4.0-3.4.2); do not pin below
 // 3.2.2 (#383).
+// renovate: datasource=helm depName=aws-load-balancer-controller registryUrl=https://aws.github.io/eks-charts
 const defaultLBCChartVersion = "3.4.3"
 
 // defaultLBCDestroyTimeout is the maximum time the graceful Kubernetes-side
@@ -127,6 +128,7 @@ type ClusterAutoscalerConfig struct {
 // pinned by the chart here - it is derived from the cluster's Kubernetes
 // version at install time (see ClusterAutoscalerImageTag), because AWS requires
 // the autoscaler's version to match the cluster's Kubernetes minor version.
+// renovate: datasource=helm depName=cluster-autoscaler registryUrl=https://kubernetes.github.io/autoscaler
 const defaultClusterAutoscalerChartVersion = "9.57.0"
 
 // ClusterAutoscalerEnabled returns whether the Kubernetes Cluster Autoscaler

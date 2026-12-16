@@ -23,6 +23,7 @@ const (
 	// gained in 3.4 (argoproj/argo-cd#26768, cherry-picked to release-3.4
 	// as #26919). Downgrading below 3.4 would make overlays fail silently
 	// rather than error.
+	// renovate: datasource=helm depName=argo-cd registryUrl=https://argoproj.github.io/argo-helm
 	defaultChartVersion = "10.11.7"
 
 	// DefaultNamespace is the namespace Argo CD is installed into.
