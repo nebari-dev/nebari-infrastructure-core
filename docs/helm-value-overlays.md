@@ -113,6 +113,21 @@ kubectl -n argocd rollout restart deploy/argocd-repo-server
 
 The restart is required either way: the flag default is read at process start.
 
+## Changing an image
+
+NIC pins the images it sets in `base.yaml` by tag and digest (see [Bumping a pinned image](operations/image-pins.md)), and a digest decides which image is pulled. Where the chart reads the digest from its own `digest:` field (cert-manager, Keycloak, the OpenTelemetry Collector, and trust-manager with its `defaultPackageImage`), an overlay that sets only `tag` does not change the image: Helm merges the overlay over `base.yaml`, the old digest stays in the rendered reference, and the old image keeps running. Set the new tag's digest in the same overlay, or set `digest: ""` to deploy by tag alone (not `digest: null`: the cert-manager and trust-manager charts reject a null digest in their values schema):
+
+```yaml
+# values/keycloak/overlays/20-keycloak-version.yaml
+image:
+  tag: "<new tag>"
+  digest: "sha256:<the digest the new tag resolves to>"
+```
+
+Where the digest is part of the `tag` value or of a full image reference (CloudNativePG, Envoy Gateway, nebari-operator, the landing page), an overlay replaces the whole string, so write the new tag with its digest (`<tag>@sha256:…`), or the tag alone to deploy by tag.
+
+`make images-plan` renders NIC's own `base.yaml` files, not the overlays in your GitOps repo, so it does not check or produce an overlay's digest. Look up the digest the tag resolves to in the image's registry.
+
 ## Migration from hand-edited manifests
 
 If you previously edited `apps/<app>.yaml` directly to change Helm values, diff your copy against the regenerated version and move your changes into `values/<app>/overlays/<NN>-<name>.yaml` instead.

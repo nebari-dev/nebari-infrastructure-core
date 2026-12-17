@@ -101,7 +101,7 @@ That's it. NIC does not reconcile `NebariApp` CRs, does not implement the operat
 Bumping the operator version:
 
 1. Update the chart `targetRevision` in `pkg/argocd/templates/apps/nebari-operator.yaml` to the new release (chart versions drop the `v`, e.g. `0.1.2`).
-2. Update `manager.image.tag` in `pkg/argocd/templates/values/nebari-operator/base.yaml` to the same release (with the `v`, e.g. `v0.1.2`). NIC pins the image there, so the chart's default image tag is not used: bumping only the chart leaves the old operator running. `TestChartAppVersionMatchesImageTag` fails if the two disagree.
+2. Update `manager.image.tag` in `pkg/argocd/templates/values/nebari-operator/base.yaml` to the same release (with the `v`, e.g. `v0.1.2`), dropping the old `@sha256:…` digest, then run `make images-plan` and set the tag to the `tag@sha256:…` value it prints. NIC pins the image there, so the chart's default image tag is not used: bumping only the chart leaves the old operator running. `TestChartAppVersionMatchesImageTag` fails if the two disagree.
 3. Check the chart's `values.yaml` for renamed or new keys that `values/nebari-operator/base.yaml` relies on (`manager.image`, `manager.env`, `manager.envOverrides`, `manager.resources`, `rbac.helpers`). `base.yaml` sets `manager.env: []`, which replaces the chart's whole default list, so a variable a new chart adds there is dropped unless it is moved into `envOverrides`.
 4. Land the change, then run `nic deploy --regen-apps` on existing clusters so the GitOps repository gets the new values; Argo CD rolls out the new operator version on its next sync.
 

@@ -158,7 +158,7 @@ A first-class `nic status` / health-check subcommand does not exist today; that 
 Versions are pinned in two places:
 
 - **Chart versions** are the `targetRevision:` fields in `pkg/argocd/templates/apps/*.yaml`.
-- **Image versions** are the `image` values in `pkg/argocd/templates/values/<app>/base.yaml`, plus the `image:`/`imageName:` fields in `pkg/argocd/templates/manifests/keycloak/*.yaml`. NIC sets these explicitly instead of inheriting each chart's default, so the version a cluster runs is the one reviewed here.
+- **Image versions** are the `image` values in `pkg/argocd/templates/values/<app>/base.yaml`, plus the `image:`/`imageName:` fields in `pkg/argocd/templates/manifests/keycloak/*.yaml`. NIC sets these explicitly, by tag and digest, instead of inheriting each chart's default, so the version a cluster runs is the one reviewed here. The digest decides which image is pulled, and `make images-plan` checks that each tag still resolves to its digest.
 
 For charts whose image version follows the chart (cert-manager, Envoy Gateway, trust-manager, nebari-operator and the landing page), a bump changes both places in one change; `TestChartAppVersionMatchesImageTag` fails if they disagree. CloudNativePG, Keycloak, trust-manager's CA package (`defaultPackageImage`) and the OpenTelemetry Collector are versioned apart from their charts. See [Bumping a pinned image](../../operations/image-pins.md) for the procedure.
 

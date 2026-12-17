@@ -18,7 +18,7 @@ This document provides a comprehensive map of the nebari-infrastructure-core cod
 ```
 nebari-infrastructure-core/
 ├── cmd/nic/              # CLI application entry point
-├── cmd/imagepin/         # Dev tool: lists the images NIC's manifests and charts render, for scanning (not imported by nic)
+├── cmd/imagepin/         # Dev tool: lists the images NIC's manifests and charts render for scanning, resolves their digests and plans digest pins (not imported by nic)
 ├── pkg/                  # Reusable library packages
 │   ├── providers/        # Provider implementations
 │   │   ├── cluster/      # Cloud/cluster provider implementations
