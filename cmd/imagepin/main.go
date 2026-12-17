@@ -20,9 +20,11 @@
 //	go run ./cmd/imagepin inventory -o images.json   # machine-readable list for scanning
 //
 // Rendering needs network access to the chart repositories, OCI chart
-// registries and GitHub (for Git-hosted charts). list and inventory need no
-// image registry: references are listed exactly as rendered. digests and
-// plan also look each reference up in its image registry, read-only.
+// registries and GitHub (for Git-hosted charts). list needs no image
+// registry: references are listed exactly as rendered. digests, plan and
+// inventory also look each reference up in its image registry, read-only;
+// inventory also reads which image each reference provides for each platform
+// NIC can deploy on (-platforms), so a scan can use each platform's digest.
 package main
 
 import (
@@ -46,7 +48,7 @@ func main() {
 func imagepin() int {
 	commands := map[string]bool{"list": true, "digests": true, "plan": true, "inventory": true}
 	if len(os.Args) < 2 || !commands[os.Args[1]] {
-		fmt.Fprintln(os.Stderr, "usage: imagepin list|digests|plan|inventory [-kube-version v1.34.0] [-o file]")
+		fmt.Fprintln(os.Stderr, "usage: imagepin list|digests|plan|inventory [-kube-version v1.34.0] [-o file] [-platforms linux/amd64,linux/arm64]")
 		return 2
 	}
 	cmd := os.Args[1]
@@ -54,7 +56,13 @@ func imagepin() int {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	kubeVersion := fs.String("kube-version", "v1.34.0", "Kubernetes version charts are rendered for")
 	outPath := fs.String("o", "", "inventory: write the JSON here instead of stdout")
+	platformList := fs.String("platforms", strings.Join(defaultPlatforms, ","), "inventory: platforms to list per image, comma-separated")
 	_ = fs.Parse(os.Args[2:])
+	platforms := splitPlatforms(*platformList)
+	if len(platforms) == 0 {
+		fmt.Fprintln(os.Stderr, "imagepin: -platforms names no platform")
+		return 2
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -87,9 +95,16 @@ func imagepin() int {
 		}
 	case "inventory":
 		// JSON only on the output, so a pipeline can parse it; messages go to stderr.
-		if err := writeInventoryTo(inv, *outPath); err != nil {
+		res := newResolver()
+		res.platforms = platforms
+		resolved, err := writeInventoryTo(ctx, inv, *outPath, res, r.withRecordedTag, platforms)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "imagepin: write inventory:", err)
 			return 1
+		}
+		if !resolved {
+			fmt.Fprintln(os.Stderr, "imagepin: one or more images could not be resolved; see \"error\" in the inventory")
+			ok = false
 		}
 	}
 	if !ok {
@@ -98,24 +113,38 @@ func imagepin() int {
 	return 0
 }
 
-// writeInventoryTo writes the inventory to path, or to stdout when path is
-// empty. A file that could not be written completely is removed.
-func writeInventoryTo(inv *inventory, path string) error {
+// writeInventoryTo resolves the inventory and writes it to path, or to
+// stdout when path is empty. resolved is false when a registry lookup failed;
+// the file is still written, with the error recorded on that image. A file
+// that could not be written completely is removed.
+func writeInventoryTo(ctx context.Context, inv *inventory, path string, r digestResolver, lookupRef func(string) string, platforms []string) (resolved bool, err error) {
 	if path == "" {
-		return inv.writeInventory(os.Stdout)
+		return inv.writeInventory(ctx, os.Stdout, r, lookupRef, platforms)
 	}
 	f, err := os.Create(path) //nolint:gosec // -o is the operator's chosen output path.
 	if err != nil {
-		return err
+		return false, err
 	}
-	err = inv.writeInventory(f)
+	resolved, err = inv.writeInventory(ctx, f, r, lookupRef, platforms)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		_ = os.Remove(path) //nolint:gosec // The same operator-chosen path created above.
 	}
-	return err
+	return resolved, err
+}
+
+// splitPlatforms parses -platforms: comma-separated os/architecture pairs,
+// with spaces and empty entries ignored.
+func splitPlatforms(list string) []string {
+	var out []string
+	for _, p := range strings.Split(list, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // Pin statuses returned by pinStatus.
