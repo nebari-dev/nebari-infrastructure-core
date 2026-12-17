@@ -9,6 +9,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/git"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/repository"
 )
 
@@ -80,10 +81,10 @@ func (p *Provider) Validate(ctx context.Context, projectName string, repoConfig 
 // Provision resolves the configured remote repository and returns its
 // RemoteSource. The repository must already exist; this provider does not
 // create one. Credentials are resolved from their configured environment
-// variables.
+// variables, and SSH host keys from the operator's known_hosts files.
 func (p *Provider) Provision(ctx context.Context, projectName string, repoConfig *config.RepositoryConfig) (repository.Source, error) {
 	tracer := otel.Tracer("nebari-infrastructure-core")
-	_, span := tracer.Start(ctx, "existing.Provision")
+	ctx, span := tracer.Start(ctx, "existing.Provision")
 	defer span.End()
 
 	span.SetAttributes(
@@ -121,6 +122,17 @@ func (p *Provider) Provision(ctx context.Context, projectName string, repoConfig
 		}
 	}
 
+	if pushAuth, err = withKnownHosts(ctx, existingCfg.URL, pushAuth); err != nil {
+		span.RecordError(err)
+		return nil, err
+	}
+	if readAuth != nil {
+		if readAuth, err = withKnownHosts(ctx, existingCfg.URL, readAuth); err != nil {
+			span.RecordError(err)
+			return nil, err
+		}
+	}
+
 	return repository.RemoteSource{
 		URL:      existingCfg.URL,
 		Branch:   cmp.Or(existingCfg.Branch, defaultBranch),
@@ -128,4 +140,21 @@ func (p *Provider) Provision(ctx context.Context, projectName string, repoConfig
 		PushAuth: pushAuth,
 		ReadAuth: readAuth,
 	}, nil
+}
+
+// withKnownHosts fills SSHKeyAuth.KnownHosts with the keys the operator's
+// known_hosts files hold for the repository host, the same files NIC's own Git
+// client verifies against. Other auth kinds, and SSH auth that skips host key
+// verification, are returned unchanged.
+func withKnownHosts(ctx context.Context, repoURL string, a repository.Auth) (repository.Auth, error) {
+	sshAuth, ok := a.(repository.SSHKeyAuth)
+	if !ok || sshAuth.InsecureSkipHostKeyVerification {
+		return a, nil
+	}
+	lines, err := git.KnownHostsLines(ctx, repoURL)
+	if err != nil {
+		return nil, fmt.Errorf("read known_hosts entries for %s: %w", repoURL, err)
+	}
+	sshAuth.KnownHosts = lines
+	return sshAuth, nil
 }
