@@ -16,7 +16,7 @@ NIC has four testing levels today, plus one (health) that is planned but not yet
 - **Scope**: AWS provider's state-bucket lifecycle (STS bucket naming, create, versioning, public access block, destroy of a versioned bucket), against [AWS Emulator](https://github.com/aws/aws-emulator), and the real `Provider.Deploy` and `Provider.Destroy` up to and including tofu apply and destroy of the embedded templates (VPC, IAM, EKS, node group, EFS, pod identity), checking the cluster and state bucket exist after deploy and are gone after destroy. Deploy steps after tofu apply (kubeconfig, Helm installs, StorageClass) are not covered. The tofu test is skipped on macOS: the EKS module's tls provider must trust the emulator's CA through `SSL_CERT_FILE`, which Go ignores there.
 - **Runner**: `make test-integration` (builds the emulator image from `pkg/providers/cluster/aws/testdata/aws-emulator/Dockerfile`; requires Docker, or set `AWS_EMULATOR_BIN` to an `aws-emulator` binary to run it without Docker). Upstream ships only an unversioned package, so that Dockerfile pins it by checksum and the build fails after each upstream release until the version and checksums there are bumped.
 - **Build tag**: `integration`. Unit-only runs (the default and what CI runs) exclude these via the absence of `-tags=integration`.
-- **Where they run**: Locally, on demand. Not currently wired into CI.
+- **Where they run**: Locally, on demand, and in the `Integration tests (AWS Emulator)` job of `.github/workflows/ci.yml` on every push and PR.
 
 ### Deployment tests (real infrastructure)
 
@@ -80,7 +80,7 @@ Highlights:
 - Unit tests run with `-race` and coverage.
 - All GitHub Actions are SHA-pinned, enforced by `check-action-pins.sh`.
 - A `govulncheck` gate fails the build on known vulnerabilities.
-- The AWS Emulator integration test is still not wired into CI; the Kind-based `Deploy & user journeys` job is the end-to-end smoke test, and since the journey suite runs there it now checks platform behaviour and not only deployment success.
+- The AWS Emulator integration tests run in CI but stop at tofu apply; the Kind-based `Deploy & user journeys` job is the end-to-end smoke test, and since the journey suite runs there it now checks platform behaviour and not only deployment success.
 - `deployment-tests.yml` runs on `release: published` as well as on demand, so a journey failure there fails the release workflow. That is deliberate -- a platform a user cannot log in to should not ship quietly -- but it is the reason the journey step is bounded and the suite skips rather than fails on absent or unsupportable components.
 
 Other workflows in `.github/workflows/`:
