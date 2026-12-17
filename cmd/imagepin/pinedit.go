@@ -26,6 +26,7 @@ func (e pinEdit) String() string {
 // reference is replaced in place. Otherwise the values files are searched
 // for the three forms the plan writes: a digest field beside a matching
 // repository, a tag of "tag@pinned" beside one, and a full reference string.
+// Lists are searched too, such as a chart's initContainers.
 func pinEdits(files []valueFile, sources []string, name, tag, pinned, now string) []pinEdit {
 	if allManifests(sources) {
 		var out []pinEdit
@@ -36,9 +37,13 @@ func pinEdits(files []valueFile, sources []string, name, tag, pinned, now string
 	}
 	byKey := map[string]pinEdit{}
 	for _, vf := range files {
-		var visit func(node map[string]any, path []string)
-		visit = func(node map[string]any, path []string) {
-			if repo, _ := node["repository"].(string); repo != "" && strings.Contains(repo, "/") && strings.HasSuffix(name, repo) {
+		visitValues(vf.values, nil, func(n any, path []string) {
+			switch node := n.(type) {
+			case map[string]any:
+				repo, _ := node["repository"].(string)
+				if repo == "" || !strings.Contains(repo, "/") || !strings.HasSuffix(name, repo) {
+					return
+				}
 				switch {
 				case node["digest"] == pinned && node["tag"] == tag:
 					e := pinEdit{file: vf.source, path: strings.Join(append(append([]string{}, path...), "digest"), "."), value: now}
@@ -47,22 +52,14 @@ func pinEdits(files []valueFile, sources []string, name, tag, pinned, now string
 					e := pinEdit{file: vf.source, path: strings.Join(append(append([]string{}, path...), "tag"), "."), value: tag + "@" + now}
 					byKey[e.file+" "+e.path] = e
 				}
-			}
-			for k, v := range node {
-				p := append(append([]string{}, path...), k)
-				switch child := v.(type) {
-				case map[string]any:
-					visit(child, p)
-				case string:
-					n, t, d := splitRef(child)
-					if d == pinned && t == tag && normalizeName(n) == normalizeName(name) {
-						e := pinEdit{file: vf.source, path: strings.Join(p, "."), value: n + ":" + t + "@" + now}
-						byKey[e.file+" "+e.path] = e
-					}
+			case string:
+				nm, t, d := splitRef(node)
+				if d == pinned && t == tag && normalizeName(nm) == normalizeName(name) {
+					e := pinEdit{file: vf.source, path: strings.Join(path, "."), value: nm + ":" + t + "@" + now}
+					byKey[e.file+" "+e.path] = e
 				}
 			}
-		}
-		visit(vf.values, nil)
+		})
 	}
 	keys := make([]string, 0, len(byKey))
 	for k := range byKey {

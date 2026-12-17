@@ -66,6 +66,7 @@ type plan struct {
 	unchecked  []skip       // digest pins whose tag couldn't be looked up
 	same       []string     // digest pins whose tag resolves to the pinned digest
 	skipped    []skip
+	noTag      []noTag // NIC-set digest pins with no tag recorded
 	resolved   map[string]resolution
 }
 
@@ -113,7 +114,12 @@ func buildPlan(ctx context.Context, r *renderer, res *resolver) *plan {
 			case x.err != nil:
 				p.skipped = append(p.skipped, skip{ref, "pinned by digest, but the lookup failed: " + x.err.Error()})
 			case tag == "":
-				p.skipped = append(p.skipped, skip{ref, "pinned by digest with no tag recorded (not rendered, not in NIC's values), so there is no tag to check against the digest"})
+				var files []valueFile
+				for _, t := range r.targets {
+					files = append(files, t.files...)
+				}
+				p.noTag = append(p.noTag, noTag{ref: ref, sources: img.sources, version: res.imageVersion(ctx, name, digest),
+					places: pinPlaces(files, img.sources, name, digest)})
 			case x.tagCheckErr != "":
 				p.unchecked = append(p.unchecked, skip{ref, x.tagCheckErr})
 			case x.tagMismatch != "":
@@ -566,6 +572,44 @@ func (p *plan) print(w io.Writer) bool {
 			}
 			for _, e := range m.edits {
 				_, _ = fmt.Fprintf(w, "      to move to the tag's image, edit %s\n", e)
+			}
+		}
+	}
+
+	if len(p.noTag) > 0 {
+		ok = false
+		sort.Slice(p.noTag, func(i, j int) bool { return p.noTag[i].ref < p.noTag[j].ref })
+		_, _ = fmt.Fprintf(w, "\nDIGEST WITHOUT TAG (%d)\n", len(p.noTag))
+		_, _ = fmt.Fprintln(w, "  NIC sets each image below by digest, but no tag is recorded beside the digest,")
+		_, _ = fmt.Fprintln(w, "  so the version can't be read and there is no tag to check against the digest.")
+		_, _ = fmt.Fprintln(w, "  Add the tag beside the digest. When the pinned image's")
+		_, _ = fmt.Fprintln(w, "  org.opencontainers.image.version annotation names a version, it is suggested")
+		_, _ = fmt.Fprintln(w, "  as the tag; check it against the image's registry before using it.")
+		for _, n := range p.noTag {
+			_, _ = fmt.Fprintf(w, "  - %s\n", n.ref)
+			for _, s := range n.sources {
+				_, _ = fmt.Fprintf(w, "      found in %s\n", s)
+			}
+			sg := suggestTag(n.version)
+			if sg.tag != "" {
+				_, _ = fmt.Fprintf(w, "      suggested tag: %s (%s)\n", sg.tag, sg.why)
+			} else {
+				_, _ = fmt.Fprintf(w, "      no tag suggested: %s\n", sg.why)
+			}
+			name, _, digest := splitRef(n.ref)
+			tag := sg.tag
+			if tag == "" {
+				tag = "<tag>"
+			}
+			for _, e := range n.places {
+				switch {
+				case e.path == "":
+					_, _ = fmt.Fprintf(w, "      edit %s\n          replace: %s\n             with: %s:%s@%s\n", e.file, e.value, name, tag, digest)
+				case strings.HasPrefix(e.value, "sha256:"):
+					_, _ = fmt.Fprintf(w, "      edit %s\n          %s: %q\n", e.file, e.path+".tag", tag)
+				default:
+					_, _ = fmt.Fprintf(w, "      edit %s\n          %s: %q\n", e.file, e.path, name+":"+tag+"@"+digest)
+				}
 			}
 		}
 	}

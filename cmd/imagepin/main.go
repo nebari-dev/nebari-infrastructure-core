@@ -83,7 +83,7 @@ func imagepin() int {
 		inv.printFooter(os.Stdout)
 		p.printUnchanged(os.Stdout) // no-op items last
 		if !ok {
-			fmt.Fprintln(os.Stderr, "imagepin: the plan found problems; see the ERROR and FAILED lines and the NOT PLANNED, TAG AND DIGEST DISAGREE and TAG NOT CHECKED sections above")
+			fmt.Fprintln(os.Stderr, "imagepin: the plan found problems; see the ERROR and FAILED lines and the NOT PLANNED, TAG AND DIGEST DISAGREE, TAG NOT CHECKED and DIGEST WITHOUT TAG sections above")
 		}
 	case "inventory":
 		// JSON only on the output, so a pipeline can parse it; messages go to stderr.
