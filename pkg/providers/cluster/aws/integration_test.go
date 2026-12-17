@@ -25,12 +25,18 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/status"
 )
 
 const awsEmulatorImage = "nic-aws-emulator:test"
+
+// emulatorListenerPorts is how many ports after its own the Docker emulator
+// may give to resource endpoints, such as an EKS cluster's Kubernetes API.
+const emulatorListenerPorts = 10
 
 // TODO: Rewrite integration tests to use Terraform/OpenTofu
 // The previous tests used direct AWS SDK calls which have been replaced
@@ -116,10 +122,11 @@ const emulatorClusterConfig = "../../../../.github/fixtures/deploy/aws-config.ya
 // IAM, EKS, node groups, pod identity) for the cluster in the real-AWS
 // deployment test's config, then the full teardown.
 //
-// Only the AWS side is checked. What Deploy does after tofu apply talks to the
-// cluster's Kubernetes API and is out of scope here, so Deploy's error is
-// logged rather than asserted; the checks below fail if it stopped before the
-// cluster was created.
+// After tofu apply, Deploy talks to the cluster's Kubernetes API, which the
+// emulator serves, through the kubeconfig NIC builds (its token comes from
+// the aws CLI). That API lacks what the post-apply steps need, so Deploy
+// stops at the first of them; see isEmulatorKubernetesGap. The test asserts
+// that it got that far: a credential or connection failure fails it.
 func TestIntegration_TofuApplyDestroyOnEmulator(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		// The EKS module's tls provider fetches the cluster's OIDC issuer, which
@@ -143,8 +150,13 @@ func TestIntegration_TofuApplyDestroyOnEmulator(t *testing.T) {
 	pointAWSClientsAt(t, emu)
 	p := NewProvider()
 
-	if err := p.Deploy(ctx, nc.ProjectName, nc.Domain, nc.Cluster, cluster.DeployOptions{}); err != nil {
-		t.Logf("Deploy (steps after tofu apply are out of scope): %v", err)
+	switch err := p.Deploy(ctx, nc.ProjectName, nc.Domain, nc.Cluster, cluster.DeployOptions{}); {
+	case err == nil:
+		t.Errorf("Deploy succeeded, so AWS Emulator now serves what the post-apply steps need: assert what they leave in the cluster (default EBS StorageClass, AWS Load Balancer Controller and Cluster Autoscaler releases) instead of accepting an emulator gap")
+	case isEmulatorKubernetesGap(err):
+		t.Logf("Deploy stopped at an AWS Emulator Kubernetes API gap: %v", err)
+	default:
+		t.Fatalf("Deploy: %v", err)
 	}
 
 	eksClient := eks.NewFromConfig(emu.cfg)
@@ -165,8 +177,37 @@ func TestIntegration_TofuApplyDestroyOnEmulator(t *testing.T) {
 		t.Errorf("tofu state object missing after Deploy: %v", err)
 	}
 
-	if err := p.Destroy(ctx, nc.ProjectName, nc.Cluster, cluster.DestroyOptions{}); err != nil {
+	// Destroy's Kubernetes-side cleanup only warns when it fails, so watch its
+	// status updates for the warnings and for the Gateway request, which is
+	// reported only once the cluster's Kubernetes API has answered it. The
+	// LoadBalancer Service sweep lists Services in all namespaces, which the
+	// emulator does not serve (see emulatorNoAllNamespacesList).
+	updates := make(chan status.Update, status.DefaultChannelSize)
+	var destroyUpdates []status.Update
+	drained := make(chan struct{})
+	go func() {
+		for u := range updates {
+			destroyUpdates = append(destroyUpdates, u)
+		}
+		close(drained)
+	}()
+	err = p.Destroy(status.WithChannel(ctx, updates), nc.ProjectName, nc.Cluster, cluster.DestroyOptions{})
+	close(updates)
+	<-drained
+	if err != nil {
 		t.Fatalf("Destroy: %v", err)
+	}
+	gatewayAnswered := false
+	for _, u := range destroyUpdates {
+		if u.Level == status.LevelWarning && !strings.Contains(u.Message, emulatorNoAllNamespacesList) {
+			t.Errorf("Destroy warned: %s", u.Message)
+		}
+		if u.Resource == "gateway" && u.Action == "deleting" {
+			gatewayAnswered = true
+		}
+	}
+	if !gatewayAnswered {
+		t.Error("Destroy's Kubernetes cleanup got no answer from the cluster for its Gateway delete")
 	}
 
 	var notFound *ekstypes.ResourceNotFoundException
@@ -181,6 +222,34 @@ func TestIntegration_TofuApplyDestroyOnEmulator(t *testing.T) {
 		t.Errorf("state bucket %q still exists after Destroy", bucket)
 	}
 }
+
+// isEmulatorKubernetesGap reports whether err is the answer of a Kubernetes
+// API feature that AWS Emulator does not serve for an EKS cluster and that a
+// real EKS API server does. Checked against emulator 1.0.1296, the
+// post-apply steps meet these in order:
+//
+//   - POST /apis/storage.k8s.io/v1/storageclasses with a protobuf body, as
+//     client-go sends built-in types: 400 BadRequest, 'no kind
+//     "StorageClass" is registered for version "storage.k8s.io/v1"'. The same
+//     object as JSON is created, and protobuf Namespaces and ConfigMaps are.
+//   - PATCH of a StorageClass, which marks the default: 405 MethodNotAllowed.
+//   - Secrets, where Helm stores releases: 405 MethodNotAllowed.
+//   - CustomResourceDefinitions and admission webhooks, which the AWS Load
+//     Balancer Controller chart installs: 404, the API groups are not served.
+//
+// Only the first two can be reached today. When the emulator closes one, the
+// test moves on to the next. Destroy meets emulatorNoAllNamespacesList.
+func isEmulatorKubernetesGap(err error) bool {
+	return k8serrors.IsMethodNotSupported(err) ||
+		(k8serrors.IsBadRequest(err) && strings.Contains(err.Error(), "is registered for version"))
+}
+
+// emulatorNoAllNamespacesList is AWS Emulator's 404 for GET /api/v1/services,
+// the list of Services in all namespaces that Destroy's LoadBalancer sweep
+// makes. Emulator 1.0.1296 serves namespaced lists only
+// (/api/v1/namespaces/default/services answers) and gives the same 404 for
+// /api/v1/pods and /api/v1/configmaps; a real EKS API server serves them.
+const emulatorNoAllNamespacesList = "the server could not find the requested resource: /api/v1/services"
 
 // pointAWSClientsAt sends every AWS client NIC starts (the SDK clients and
 // the tofu subprocess with its AWS and tls providers) to the emulator, with
@@ -217,14 +286,20 @@ func pointAWSClientsAt(t *testing.T, emu awsEmulator) {
 		"AWS_DEFAULT_REGION":                emu.cfg.Region,
 		"AWS_ACCESS_KEY_ID":                 "test",
 		"AWS_SECRET_ACCESS_KEY":             "test",
-		"AWS_SESSION_TOKEN":                 "",
-		"AWS_PROFILE":                       "",
 		"AWS_CONFIG_FILE":                   filepath.Join(dir, "no-config"),
 		"AWS_SHARED_CREDENTIALS_FILE":       filepath.Join(dir, "no-credentials"),
 		"AWS_EC2_METADATA_DISABLED":         "true",
 		"AWS_DISABLE_HOST_PREFIX_INJECTION": "true",
 	} {
 		t.Setenv(k, v)
+	}
+	// Unset, not empty: the aws CLI that the EKS kubeconfig runs for a token
+	// reads AWS_PROFILE="" as a profile named "" and exits 255.
+	for _, k := range []string{"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN"} {
+		t.Setenv(k, "") // registers the restore of the original value
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatalf("unset %s: %v", k, err)
+		}
 	}
 }
 
@@ -270,8 +345,13 @@ func startAWSEmulator(t *testing.T) awsEmulator {
 		if out, err := exec.Command("docker", "build", "-q", "-t", awsEmulatorImage, "testdata/aws-emulator").CombinedOutput(); err != nil {
 			t.Fatalf("docker build: %v\n%s", err, out)
 		}
-		out, err := exec.Command("docker", "run", "-d", "--rm", //nolint:gosec // port from freePort, image is a constant
+		// The emulator serves each EKS cluster's Kubernetes API on a port of its
+		// own; the listener range keeps those ports on ones Docker publishes.
+		listeners := fmt.Sprintf("%d-%d", port+1, port+emulatorListenerPorts)
+		out, err := exec.Command("docker", "run", "-d", "--rm", //nolint:gosec // ports from freePort, image is a constant
 			"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, port),
+			"-p", fmt.Sprintf("127.0.0.1:%s:%s", listeners, listeners),
+			"-e", "EMULATOR_LISTENER_PORT_RANGE="+listeners,
 			awsEmulatorImage, "-p", fmt.Sprint(port), "-a", "off",
 		).CombinedOutput()
 		if err != nil {
