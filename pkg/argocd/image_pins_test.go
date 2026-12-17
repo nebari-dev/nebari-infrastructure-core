@@ -280,6 +280,33 @@ func TestKeycloakManifests_ImagePin(t *testing.T) {
 	}
 }
 
+// TestCollectorInitContainer_DigestPinned verifies that the OpenTelemetry
+// Collector's ensure-overrides init container, which copies a software
+// pack's collector override into place, stays pinned by sha256 digest. Its
+// image is written as busybox@sha256:... with no tag, so pinnedImages, whose
+// entries pair a tag with a digest, can't describe it. Like the other digest
+// tests, this checks the digest's form only.
+func TestCollectorInitContainer_DigestPinned(t *testing.T) {
+	v, err := lookupPath(renderValuesMap(t, "values/opentelemetry-collector/base.yaml"), "initContainers")
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	containers, _ := v.([]any)
+	for _, c := range containers {
+		c, ok := c.(map[string]any)
+		if !ok || c["name"] != "ensure-overrides" {
+			continue
+		}
+		ref, _ := c["image"].(string)
+		_, _, digest := splitImageRef(ref)
+		if problem := digestProblem(digest); problem != "" {
+			t.Errorf("image %q: %s", ref, problem)
+		}
+		return
+	}
+	t.Error("no ensure-overrides init container in values/opentelemetry-collector/base.yaml")
+}
+
 // TestChartAppVersionMatchesImageTag verifies that images whose version is
 // tied to their chart are pinned to that chart's version. A controller pinned
 // ahead of or behind its chart and CRDs (as happened to Envoy Gateway in
