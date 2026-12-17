@@ -75,6 +75,7 @@ type plan struct {
 type mismatch struct {
 	ref, pinned, tagNow string
 	sources             []string
+	edits               []pinEdit // where NIC writes the pin, to move it to tagNow
 }
 
 // directEdit is an image written straight into one of NIC's manifests; there
@@ -116,7 +117,12 @@ func buildPlan(ctx context.Context, r *renderer, res *resolver) *plan {
 			case x.tagCheckErr != "":
 				p.unchecked = append(p.unchecked, skip{ref, x.tagCheckErr})
 			case x.tagMismatch != "":
-				p.mismatched = append(p.mismatched, mismatch{ref: name + ":" + tag, pinned: digest, tagNow: x.tagNow, sources: img.sources})
+				var files []valueFile
+				for _, t := range r.targets {
+					files = append(files, t.files...)
+				}
+				p.mismatched = append(p.mismatched, mismatch{ref: name + ":" + tag, pinned: digest, tagNow: x.tagNow, sources: img.sources,
+					edits: pinEdits(files, img.sources, name, tag, digest, x.tagNow)})
 			default:
 				p.same = append(p.same, check)
 			}
@@ -557,6 +563,9 @@ func (p *plan) print(w io.Writer) bool {
 			_, _ = fmt.Fprintf(w, "  - %s\n      pin records:     %s\n      tag resolves to: %s\n", m.ref, m.pinned, m.tagNow)
 			for _, s := range m.sources {
 				_, _ = fmt.Fprintf(w, "      found in %s\n", s)
+			}
+			for _, e := range m.edits {
+				_, _ = fmt.Fprintf(w, "      to move to the tag's image, edit %s\n", e)
 			}
 		}
 	}
