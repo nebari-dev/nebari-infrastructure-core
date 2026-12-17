@@ -27,6 +27,11 @@
 # Run: ./scripts/test-image-scan.sh   (needs bash, jq and sha256sum)
 set -euo pipefail
 
+# image-scan.sh records the GitHub Actions run (GITHUB_REPOSITORY and the
+# rest) in the predicate when those variables are set, as they are in CI.
+# Unset them so the tests see a local run wherever they run.
+unset GITHUB_REPOSITORY GITHUB_SHA GITHUB_REF GITHUB_RUN_ID GITHUB_SERVER_URL
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 scan="$root/scripts/image-scan.sh"
 work="$(mktemp -d)"
