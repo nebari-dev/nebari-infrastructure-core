@@ -12,7 +12,7 @@ replicas: 1
 # onto an existing cluster (see keycloak-db-cluster.yaml).
 image:
   repository: quay.io/keycloak/keycloak
-  tag: "26.8.1"
+  tag: "26.8.3"
 http:
   relativePath: "{{ .KeycloakBasePath }}/"
 extraEnv: |
