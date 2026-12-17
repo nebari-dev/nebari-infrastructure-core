@@ -89,8 +89,8 @@ test-unit: ## Run unit tests only
 	go test -v -short $(PKG_DIRS)
 	@echo "Unit tests passed successfully"
 
-test-integration: ## Run integration tests (uses testcontainers, requires Docker)
-	@echo "Running integration tests with testcontainers..."
+test-integration: ## Run integration tests (AWS Emulator in Docker, requires Docker)
+	@echo "Running integration tests against AWS Emulator..."
 	@which docker > /dev/null || (echo "Error: Docker is not installed or not running" && exit 1)
 	go test -v -tags=integration ./pkg/providers/cluster/aws -timeout 30m
 	@echo "Integration tests passed successfully"
