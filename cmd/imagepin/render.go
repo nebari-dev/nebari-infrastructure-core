@@ -104,6 +104,8 @@ func run(ctx context.Context, inv *inventory, kubeVersion string) (*renderer, er
 		return nil, fmt.Errorf("images NIC installs from Go code: %w", err)
 	}
 
+	inv.finishNotes()
+
 	// Known gaps: images this inventory can't see from NIC's code.
 	inv.notes = append(inv.notes,
 		"Not covered: images preloaded inside the kind node image.",

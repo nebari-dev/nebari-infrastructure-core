@@ -13,6 +13,16 @@ type inventory struct {
 	images map[string]*image // keyed by the reference exactly as rendered
 	charts []string
 	notes  []string
+
+	// mergedProxies are EnvoyProxies that set no proxy image but merge over
+	// Envoy Gateway's default EnvoyProxy (spec.mergeType), each as
+	// "<source>: EnvoyProxy <namespace>/<name>". Whether that default names
+	// an image is known only once every chart is rendered; finishNotes
+	// decides then.
+	mergedProxies []string
+	// defaultProxyImage is true when a rendered Envoy Gateway configuration
+	// sets the image of its default EnvoyProxy.
+	defaultProxyImage bool
 }
 
 type image struct {
@@ -136,24 +146,31 @@ func (i *inventory) manifest(data []byte, o origin) error {
 				i.notes = append(i.notes, o.source+": CNPG Cluster without imageName uses the operator's built-in Postgres default.")
 			}
 		}
-		if doc["kind"] == "EnvoyProxy" && strings.HasPrefix(apiVersion, "gateway.envoyproxy.io/") && !envoyProxySetsImage(doc) {
+		spec, _ := doc["spec"].(map[string]any)
+		if doc["kind"] == "EnvoyProxy" && strings.HasPrefix(apiVersion, "gateway.envoyproxy.io/") && !envoyProxySetsImage(spec) {
 			name, _ := meta["name"].(string)
 			if ns, _ := meta["namespace"].(string); ns != "" {
 				name = ns + "/" + name
 			}
-			i.notes = append(i.notes, o.source+": EnvoyProxy "+name+" sets no proxy image, so the data-plane proxy runs the Envoy Gateway controller's built-in default image, which is not in this inventory and is not scanned.")
+			if mergesOverDefault(spec) {
+				i.mergedProxies = append(i.mergedProxies, o.source+": EnvoyProxy "+name)
+			} else {
+				i.notes = append(i.notes, o.source+": EnvoyProxy "+name+" sets no proxy image, so the data-plane proxy runs the Envoy Gateway controller's built-in default image, which is not in this inventory and is not scanned.")
+			}
+		}
+		if doc["kind"] == "ConfigMap" && envoyGatewayConfigSetsProxyImage(doc) {
+			i.defaultProxyImage = true
 		}
 
 		i.walk(doc, o)
 	}
 }
 
-// envoyProxySetsImage reports whether an EnvoyProxy names the data-plane
-// proxy image, for either of the two ways it can deploy the proxy. Without
-// one, the controller supplies a default compiled into its binary, which no
-// rendered manifest shows.
-func envoyProxySetsImage(doc map[string]any) bool {
-	spec, _ := doc["spec"].(map[string]any)
+// envoyProxySetsImage reports whether an EnvoyProxy spec names the
+// data-plane proxy image, for either of the two ways it can deploy the proxy.
+// Without one, the controller supplies a default compiled into its binary,
+// which no rendered manifest shows.
+func envoyProxySetsImage(spec map[string]any) bool {
 	provider, _ := spec["provider"].(map[string]any)
 	kubernetes, _ := provider["kubernetes"].(map[string]any)
 	for _, workload := range []string{"envoyDeployment", "envoyDaemonSet"} {
@@ -164,6 +181,53 @@ func envoyProxySetsImage(doc map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// mergesOverDefault reports whether an EnvoyProxy merges over the less
+// specific EnvoyProxy settings, down to Envoy Gateway's default EnvoyProxy,
+// instead of replacing them (mergeType unset or Replace).
+func mergesOverDefault(spec map[string]any) bool {
+	switch spec["mergeType"] {
+	case "StrategicMerge", "JSONMerge":
+		return true
+	}
+	return false
+}
+
+// envoyGatewayConfigSetsProxyImage reports whether a ConfigMap holds an
+// Envoy Gateway configuration (kind EnvoyGateway) whose default EnvoyProxy
+// names the data-plane proxy image. The Envoy Gateway chart writes its
+// global.images.envoyProxy.image there.
+func envoyGatewayConfigSetsProxyImage(doc map[string]any) bool {
+	data, _ := doc["data"].(map[string]any)
+	for _, v := range data {
+		text, _ := v.(string)
+		var cfg map[string]any
+		if err := kyaml.Unmarshal([]byte(text), &cfg); err != nil {
+			continue
+		}
+		apiVersion, _ := cfg["apiVersion"].(string)
+		if cfg["kind"] != "EnvoyGateway" || !strings.HasPrefix(apiVersion, "gateway.envoyproxy.io/") {
+			continue
+		}
+		if proxy, _ := cfg["envoyProxy"].(map[string]any); envoyProxySetsImage(proxy) {
+			return true
+		}
+	}
+	return false
+}
+
+// finishNotes adds the notes that depend on everything rendered: an
+// EnvoyProxy that sets no proxy image and merges over Envoy Gateway's
+// default EnvoyProxy runs the default's image, which the inventory lists
+// from the Envoy Gateway configuration, unless that sets none either.
+func (i *inventory) finishNotes() {
+	if i.defaultProxyImage {
+		return
+	}
+	for _, p := range i.mergedProxies {
+		i.notes = append(i.notes, p+" sets no proxy image and merges over Envoy Gateway's default EnvoyProxy, which sets none either, so the data-plane proxy runs the Envoy Gateway controller's built-in default image, which is not in this inventory and is not scanned.")
+	}
 }
 
 // imageInText finds image references embedded in strings: controller flags,

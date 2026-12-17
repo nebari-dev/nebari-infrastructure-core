@@ -133,6 +133,8 @@ var pinnedImages = []pinnedImage{
 	{values: "values/trust-manager/base.yaml", path: "defaultPackageImage", repo: "quay.io/jetstack/trust-pkg-debian-bookworm"},
 	{values: "values/cloudnative-pg/base.yaml", path: "image", repo: "ghcr.io/cloudnative-pg/cloudnative-pg"},
 	{values: "values/envoy-gateway/base.yaml", path: "global.images.envoyGateway.image", repo: "docker.io/envoyproxy/gateway", app: "envoy-gateway"},
+	{values: "values/envoy-gateway/base.yaml", path: "global.images.ratelimit.image", repo: "docker.io/envoyproxy/ratelimit"},
+	{values: "values/envoy-gateway/base.yaml", path: "global.images.envoyProxy.image", repo: "docker.io/envoyproxy/envoy"},
 	{values: "values/nebari-operator/base.yaml", path: "manager.image", repo: "quay.io/nebari/nebari-operator", app: "nebari-operator"},
 	{values: "values/opentelemetry-collector/base.yaml", path: "image", repo: "otel/opentelemetry-collector-k8s"},
 	{values: "values/nebari-landingpage/base.yaml", path: "frontend.image", repo: "quay.io/nebari/nebari-landing", app: "nebari-landingpage"},
@@ -316,9 +318,10 @@ func TestCollectorInitContainer_DigestPinned(t *testing.T) {
 // operator 1.30.0), Keycloak (chart 7.1.6), trust-pkg (its own release
 // train) and the OpenTelemetry Collector (chart version equals appVersion
 // only for some releases from 0.136.0 to 0.149.0) are versioned apart from
-// their charts.
-// The CloudNativePG, trust-pkg, collector and Keycloak entries leave app
-// empty and are skipped here.
+// their charts, as are Envoy's ratelimit and proxy images (their own
+// release trains; each Envoy Gateway release names the defaults to pin).
+// The CloudNativePG, trust-pkg, collector, Keycloak, ratelimit and proxy
+// entries leave app empty and are skipped here.
 func TestChartAppVersionMatchesImageTag(t *testing.T) {
 	for _, tt := range pinnedImages {
 		if tt.app == "" {
@@ -332,6 +335,23 @@ func TestChartAppVersionMatchesImageTag(t *testing.T) {
 				t.Errorf("%s tag %q does not match apps/%s.yaml targetRevision %q: bump the image and the chart together", tt.path, tag, tt.app, want)
 			}
 		})
+	}
+}
+
+// TestEnvoyProxy_MergesOverDefault verifies that NIC's EnvoyProxy merges
+// over Envoy Gateway's default EnvoyProxy. The chart sets the pinned proxy
+// image (global.images.envoyProxy.image) on that default; with mergeType
+// unset or Replace, NIC's EnvoyProxy replaces the default and the proxy pods
+// fall back to the image built into the controller, so the pin would be
+// silently ignored.
+func TestEnvoyProxy_MergesOverDefault(t *testing.T) {
+	m := renderValuesMap(t, "manifests/networking/envoyproxy.yaml")
+	v, err := lookupPath(m, "spec.mergeType")
+	if err != nil {
+		t.Fatalf("%v: set spec.mergeType: StrategicMerge so the pinned proxy image applies", err)
+	}
+	if v != "StrategicMerge" {
+		t.Errorf("spec.mergeType = %v, want StrategicMerge so the pinned proxy image applies", v)
 	}
 }
 

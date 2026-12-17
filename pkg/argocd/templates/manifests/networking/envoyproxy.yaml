@@ -12,6 +12,12 @@ metadata:
     app.kubernetes.io/name: envoy-gateway
     app.kubernetes.io/managed-by: nebari-infrastructure-core
 spec:
+  # Merge over Envoy Gateway's default EnvoyProxy instead of replacing it
+  # (the default when mergeType is unset), so the proxy pods keep the image
+  # pinned in values/envoy-gateway/base.yaml (global.images.envoyProxy.image),
+  # which the chart sets on that default. Replacing it would leave them on
+  # the image built into the controller.
+  mergeType: StrategicMerge
   provider:
     type: Kubernetes
     kubernetes:

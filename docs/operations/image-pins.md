@@ -1,6 +1,6 @@
 # Bumping a pinned image
 
-NIC sets the image of its foundational Argo CD apps in its own values, by tag and digest, instead of inheriting each chart's default. The digest decides which image is pulled; the tag records the version for people and for `make images-plan`, which checks that the tag still resolves to the digest. Images that still come from upstream charts or controllers (Argo CD and its Redis, the landing page chart's redis, kubectl and busybox, and the Envoy proxy and ratelimit images) are not covered here. This page is the procedure for changing one. [Foundational software, §10.9](../design-doc/implementation/10-foundational-software.md#109-versions) says where the versions live.
+NIC sets the image of its foundational Argo CD apps in its own values, by tag and digest, instead of inheriting each chart's default. The digest decides which image is pulled; the tag records the version for people and for `make images-plan`, which checks that the tag still resolves to the digest. Images that still come from upstream charts or controllers (Argo CD and its Redis, the landing page chart's redis, kubectl and busybox) are not covered here. This page is the procedure for changing one. [Foundational software, §10.9](../design-doc/implementation/10-foundational-software.md#109-versions) says where the versions live.
 
 ## Images that follow their chart
 
@@ -13,7 +13,7 @@ cert-manager (five images), Envoy Gateway (control plane), trust-manager, nebari
 5. Run `go test ./pkg/argocd/`. `TestChartAppVersionMatchesImageTag` fails if a tag and its chart disagree, `TestFoundationalImages_TagPinned` fails if a pin is removed or set to `latest`, and `TestFoundationalImages_DigestPinned` fails if a digest is missing or not a sha256 digest. These tests are offline: they check the digest's form, not that it matches the tag; step 4 checks that.
 6. Run `make images-list` and check the new version shows with SET BY `NIC`.
 
-The Envoy data-plane proxy image is not set in NIC's values: the Envoy Gateway controller's built-in default applies, so it moves with the chart.
+Envoy's rate limit and data-plane proxy images are set in the same Envoy Gateway values file but are versioned apart from the chart; see the next section.
 
 ## Images versioned apart from their chart
 
@@ -24,6 +24,8 @@ The Envoy data-plane proxy image is not set in NIC's values: the Envoy Gateway c
 | Keycloak server | `values/keycloak/base.yaml` `image.tag`, `image.digest` | `TestKeycloakTemplate_ImagePin` asserts the exact tag, so update it too. Minor upgrades run schema migrations; back up the database first. |
 | Keycloak realm setup | `manifests/keycloak/realm-setup-job.yaml` `image` (`repo:tag@sha256:…`) | |
 | Keycloak database | `manifests/keycloak/keycloak-db-cluster.yaml` `imageName` (`repo:tag@sha256:…`) | Changing it restarts the Keycloak database. |
+| Envoy rate limit | `values/envoy-gateway/base.yaml` `global.images.ratelimit.image` (`repo:tag@sha256:…`) | Set it to the Envoy Gateway release's `DefaultRateLimitImage` (`api/v1alpha1/shared_types.go`, tag and digest) whenever Envoy Gateway is bumped. The rate limit service runs only if Envoy Gateway rate limiting is configured. |
+| Envoy data-plane proxy | `values/envoy-gateway/base.yaml` `global.images.envoyProxy.image` (`repo:tag@sha256:…`) | Set it to the release's `DefaultEnvoyProxyImage` whenever Envoy Gateway is bumped. Changing it restarts the gateway's proxy pods. It applies because `manifests/networking/envoyproxy.yaml` sets `mergeType: StrategicMerge`; `TestEnvoyProxy_MergesOverDefault` fails without it. |
 | trust-manager CA package | `values/trust-manager/base.yaml` `defaultPackageImage.tag`, `defaultPackageImage.digest` | Changes the CA roots copied into every namespace; list the added and removed roots in the PR. |
 
 Each of these images is also pinned by digest. To bump one, change its tag (in the `tag` field or the manifest reference) and remove the old digest as in step 2 above, then run `make images-plan` and apply what it prints, as in step 4. For the two manifests it prints the reference to replace and the reference to write. `TestFoundationalImages_DigestPinned` and `TestKeycloakManifests_ImagePin` fail while a digest is missing.
