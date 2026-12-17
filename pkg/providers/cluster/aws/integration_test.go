@@ -106,31 +106,15 @@ func TestIntegration_StateBucketLifecycle(t *testing.T) {
 	}
 }
 
-// emulatorClusterConfig is the smallest cluster NIC deploys: one node group of
-// one node, EFS on, Longhorn off.
-const emulatorClusterConfig = `
-project_name: nic-it
-domain: nebari.example.com
-cluster:
-  aws:
-    region: us-east-1
-    kubernetes_version: "1.34"
-    availability_zones: [us-east-1a, us-east-1b]
-    vpc_cidr_block: "10.10.0.0/16"
-    endpoint_public_access: true
-    node_groups:
-      general:
-        instance: m7i.xlarge
-        min_nodes: 1
-        max_nodes: 1
-    efs:
-      enabled: true
-`
+// emulatorClusterConfig is the config the real-AWS deployment test deploys, so
+// both tests build the same cluster.
+const emulatorClusterConfig = "../../../../.github/fixtures/deploy/aws-config.yaml"
 
 // TestIntegration_TofuApplyDestroyOnEmulator runs the real Provider.Deploy and
 // Provider.Destroy against AWS Emulator: state bucket, default EBS key lookup,
 // tofu init with the S3 backend, tofu apply of the embedded templates (VPC,
-// IAM, EKS, node group, EFS, pod identity), then the full teardown.
+// IAM, EKS, node groups, pod identity) for the cluster in the real-AWS
+// deployment test's config, then the full teardown.
 //
 // Only the AWS side is checked. What Deploy does after tofu apply talks to the
 // cluster's Kubernetes API and is out of scope here, so Deploy's error is
@@ -143,15 +127,20 @@ func TestIntegration_TofuApplyDestroyOnEmulator(t *testing.T) {
 		// only, so on macOS nothing can make that provider trust the emulator.
 		t.Skip("needs SSL_CERT_FILE, which Go ignores on macOS")
 	}
-	emu := startAWSEmulator(t)
-	pointAWSClientsAt(t, emu)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	nc, err := config.ParseConfigBytes([]byte(emulatorClusterConfig))
+	nc, err := config.ParseConfig(ctx, emulatorClusterConfig)
 	if err != nil {
-		t.Fatalf("ParseConfigBytes: %v", err)
+		t.Fatalf("ParseConfig: %v", err)
 	}
+	awsCfg, err := extractAWSConfig(ctx, nc.Cluster)
+	if err != nil {
+		t.Fatalf("extractAWSConfig: %v", err)
+	}
+
+	emu := startAWSEmulator(t)
+	emu.cfg.Region = awsCfg.Region
+	pointAWSClientsAt(t, emu)
 	p := NewProvider()
 
 	if err := p.Deploy(ctx, nc.ProjectName, nc.Domain, nc.Cluster, cluster.DeployOptions{}); err != nil {
@@ -337,7 +326,8 @@ func startAWSEmulator(t *testing.T) awsEmulator {
 		endpoint: endpoint,
 		caPEM:    caPEM,
 		cfg: aws.Config{
-			// The emulator serves one region per run, us-east-1 by default.
+			// Callers that need another region set it before use; use one region
+			// per emulator run.
 			Region:       "us-east-1",
 			BaseEndpoint: aws.String(endpoint),
 			HTTPClient:   client,
