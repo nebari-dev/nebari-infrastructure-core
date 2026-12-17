@@ -83,8 +83,8 @@ make pre-commit-run           # run the hooks across all files
 ```bash
 make images-list              # list the images NIC's manifests and charts render, who sets each, and where (needs network for chart repos)
 make images-plan              # show the edits that pin NIC-set images by digest (chart values edits are rendered and checked) and flag pins whose tag and digest disagree (needs network for chart repos and image registries)
-make images-scan              # render, inventory and scan the rendered images with Trivy, as CI does (needs trivy, jq)
-./scripts/test-image-scan.sh  # offline tests for scripts/image-scan.sh (stubs trivy; needs jq). Run after changing the script
+make images-scan              # render, resolve the rendered images to digests and scan each platform's image by digest with Trivy, writing the attestation inputs CI signs, as CI does (needs network, trivy, jq)
+./scripts/test-image-scan.sh  # offline tests for scripts/image-scan.sh (stubs trivy; needs jq and sha256sum). Run after changing the script
 ```
 
 NIC sets the image of its foundational Argo CD apps in its own values (`pkg/argocd/templates/values/<app>/base.yaml`), by tag and digest, rather than inheriting chart defaults; a few images still come from upstream (see [docs/operations/image-pins.md](docs/operations/image-pins.md)). To bump one, follow that page: images that follow their chart change together with the chart's `targetRevision`, and `make images-plan` prints the new digest. In `pkg/argocd`, `TestChartAppVersionMatchesImageTag` checks the chart match, and `TestFoundationalImages_TagPinned`, `TestFoundationalImages_DigestPinned` and `TestKeycloakManifests_ImagePin` check that each pin has a version tag and a sha256 digest.

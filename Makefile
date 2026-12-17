@@ -37,9 +37,10 @@ images-list: ## List rendered images and who sets them (needs network for chart 
 images-plan: ## Show the validated changes to pin NIC-set images by digest, except those in Go code (read-only; needs network for chart repos and image registries)
 	go run ./cmd/imagepin plan
 
-images-scan: ## Render NIC, list the rendered images and scan them with Trivy, as CI does (needs network, trivy, jq)
+images-scan: ## Render NIC, resolve the rendered images to digests and scan each platform's image with Trivy, as CI does (needs network, trivy, jq)
 	@rm -rf dist/image-scan && mkdir -p dist/image-scan
-	go run ./cmd/imagepin inventory -o dist/image-scan/inventory.json
+	go run ./cmd/imagepin inventory -o dist/image-scan/inventory.json || \
+		echo "imagepin reported unresolved images; the scan will fail on them"
 	bash scripts/image-scan.sh dist/image-scan/inventory.json dist/image-scan
 
 build-all: ## Build binaries for all platforms
