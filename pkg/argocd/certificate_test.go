@@ -112,6 +112,7 @@ func TestGatewayTemplate_CertificateRefName(t *testing.T) {
 	t.Run("same namespace omits namespace field", func(t *testing.T) {
 		data := TemplateData{
 			Domain:                    "test.example.com",
+			HTTPPort:                  80,
 			HTTPSPort:                 443,
 			GatewayTLSSecretName:      "user-tls",
 			GatewayTLSSecretNamespace: "envoy-gateway-system",
@@ -135,6 +136,7 @@ func TestGatewayTemplate_CertificateRefName(t *testing.T) {
 	t.Run("cross namespace sets namespace field", func(t *testing.T) {
 		data := TemplateData{
 			Domain:                    "test.example.com",
+			HTTPPort:                  80,
 			HTTPSPort:                 443,
 			GatewayTLSSecretName:      "user-tls",
 			GatewayTLSSecretNamespace: "user-ns",

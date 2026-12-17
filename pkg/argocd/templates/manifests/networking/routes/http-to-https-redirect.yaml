@@ -1,6 +1,9 @@
-# Catch-all redirect from HTTP (port 80) to HTTPS.
+# Catch-all redirect from the HTTP listener to HTTPS.
 # All Nebari services must be served over HTTPS. This route has no hostnames
-# filter, so it applies to every hostname on the http listener.
+# filter, so it applies to every hostname on the http listener. The redirect
+# targets RedirectPort (the public HTTPS port), not the listener port, so
+# a gateway behind a port-translating reverse proxy redirects browsers back
+# to the proxy's port instead of around it.
 #
 # ACME HTTP-01 challenges (/.well-known/acme-challenge/) are NOT blocked by
 # this redirect. Cert-manager creates a temporary HTTPRoute with a more specific
@@ -30,5 +33,5 @@ spec:
         - type: RequestRedirect
           requestRedirect:
             scheme: https
-            port: {{ .HTTPSPort }}
+            port: {{ .RedirectPort }}
             statusCode: 301

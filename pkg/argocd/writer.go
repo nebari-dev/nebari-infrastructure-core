@@ -107,8 +107,16 @@ type TemplateData struct {
 	// trust-manager Bundle. Empty when no trust_bundle is configured.
 	TrustBundlePEM string
 
-	// HTTPSPort is the port used for HTTPS redirects (default: 443).
+	// HTTPSPort is the gateway's HTTPS listener port (default: 443).
 	HTTPSPort int
+
+	// HTTPPort is the gateway's HTTP listener port (default: 80).
+	HTTPPort int
+
+	// RedirectPort is the port placed in HTTP-to-HTTPS redirect targets
+	// (default: 443). Differs from HTTPSPort only behind a port-translating
+	// reverse proxy.
+	RedirectPort int
 
 	// LoadBalancerAnnotations are added to the Gateway's provisioned LoadBalancer Service.
 	LoadBalancerAnnotations map[string]string
@@ -162,11 +170,21 @@ func NewTemplateData(cfg *config.NebariConfig, src repository.Source, settings c
 	if httpsPort == 0 {
 		httpsPort = 443
 	}
+	httpPort := settings.HTTPPort
+	if httpPort == 0 {
+		httpPort = 80
+	}
+	publicHTTPSPort := settings.RedirectPort
+	if publicHTTPSPort == 0 {
+		publicHTTPSPort = 443
+	}
 
 	data := TemplateData{
 		Domain:                  cfg.Domain,
 		StorageClass:            settings.StorageClass,
 		HTTPSPort:               httpsPort,
+		HTTPPort:                httpPort,
+		RedirectPort:            publicHTTPSPort,
 		GatewayHostAddress:      settings.GatewayHostAddress,
 		GatewayHTTPNodePort:     cluster.GatewayHTTPNodePort,
 		GatewayHTTPSNodePort:    cluster.GatewayHTTPSNodePort,

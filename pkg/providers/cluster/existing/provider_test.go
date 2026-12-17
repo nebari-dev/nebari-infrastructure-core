@@ -93,6 +93,34 @@ func TestValidate(t *testing.T) {
 			config:    map[string]any{"kubeconfig": "/no/such/file", "context": "x"},
 			wantError: "failed to load kubeconfig",
 		},
+		{
+			name: "valid config with custom gateway ports",
+			config: map[string]any{
+				"kubeconfig":    kubePath,
+				"context":       "my-context",
+				"http_port":     9080,
+				"https_port":    9443,
+				"redirect_port": 443,
+			},
+		},
+		{
+			name: "http_port out of range",
+			config: map[string]any{
+				"kubeconfig": kubePath,
+				"context":    "my-context",
+				"http_port":  70000,
+			},
+			wantError: "http_port must be between 1 and 65535",
+		},
+		{
+			name: "http and https ports collide after defaults",
+			config: map[string]any{
+				"kubeconfig": kubePath,
+				"context":    "my-context",
+				"http_port":  443,
+			},
+			wantError: "http_port and https_port must differ",
+		},
 	}
 
 	for _, tt := range tests {
@@ -170,6 +198,9 @@ func TestInfraSettings(t *testing.T) {
 		wantStorageClass    string
 		wantLBAnnotationLen int
 		wantLBAnnotations   map[string]string
+		wantHTTPPort        int
+		wantHTTPSPort       int
+		wantRedirectPort    int
 	}{
 		{
 			name:             "default storage class",
@@ -219,6 +250,19 @@ func TestInfraSettings(t *testing.T) {
 			},
 			wantStorageClass: "hcloud-volumes",
 		},
+		{
+			name: "gateway ports flow into InfraSettings",
+			config: map[string]any{
+				"context":       "my-context",
+				"http_port":     9080,
+				"https_port":    9443,
+				"redirect_port": 443,
+			},
+			wantStorageClass: "standard",
+			wantHTTPPort:     9080,
+			wantHTTPSPort:    9443,
+			wantRedirectPort: 443,
+		},
 	}
 
 	for _, tt := range tests {
@@ -234,6 +278,15 @@ func TestInfraSettings(t *testing.T) {
 			}
 			if len(settings.LoadBalancerAnnotations) != tt.wantLBAnnotationLen {
 				t.Errorf("LoadBalancerAnnotations count = %d, want %d", len(settings.LoadBalancerAnnotations), tt.wantLBAnnotationLen)
+			}
+			if settings.HTTPPort != tt.wantHTTPPort {
+				t.Errorf("HTTPPort = %d, want %d", settings.HTTPPort, tt.wantHTTPPort)
+			}
+			if settings.HTTPSPort != tt.wantHTTPSPort {
+				t.Errorf("HTTPSPort = %d, want %d", settings.HTTPSPort, tt.wantHTTPSPort)
+			}
+			if settings.RedirectPort != tt.wantRedirectPort {
+				t.Errorf("RedirectPort = %d, want %d", settings.RedirectPort, tt.wantRedirectPort)
 			}
 			for k, v := range tt.wantLBAnnotations {
 				if settings.LoadBalancerAnnotations[k] != v {

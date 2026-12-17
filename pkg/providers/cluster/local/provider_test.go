@@ -16,38 +16,43 @@ func TestInfraSettings(t *testing.T) {
 	p := NewProvider()
 
 	tests := []struct {
-		name           string
-		providerConfig map[string]any
-		wantSC         string
-		wantHTTPSPort  int
+		name             string
+		providerConfig   map[string]any
+		wantSC           string
+		wantHTTPSPort    int
+		wantRedirectPort int
 	}{
 		{
-			name:           "no local config block returns defaults",
-			providerConfig: nil,
-			wantSC:         "standard",
-			wantHTTPSPort:  0,
+			name:             "no local config block returns defaults",
+			providerConfig:   nil,
+			wantSC:           "standard",
+			wantHTTPSPort:    0,
+			wantRedirectPort: 443,
 		},
 		{
-			name:           "empty local config returns defaults",
-			providerConfig: map[string]any{"local": map[string]any{}},
-			wantSC:         "standard",
-			wantHTTPSPort:  0,
+			name:             "empty local config returns defaults",
+			providerConfig:   map[string]any{"local": map[string]any{}},
+			wantSC:           "standard",
+			wantHTTPSPort:    0,
+			wantRedirectPort: 443,
 		},
 		{
 			name: "https_port override",
 			providerConfig: map[string]any{
 				"local": map[string]any{"https_port": 8443},
 			},
-			wantSC:        "standard",
-			wantHTTPSPort: 8443,
+			wantSC:           "standard",
+			wantHTTPSPort:    8443,
+			wantRedirectPort: 8443,
 		},
 		{
 			name: "unmarshal error returns defaults",
 			providerConfig: map[string]any{
 				"local": "not-a-map",
 			},
-			wantSC:        "standard",
-			wantHTTPSPort: 0,
+			wantSC:           "standard",
+			wantHTTPSPort:    0,
+			wantRedirectPort: 443,
 		},
 	}
 
@@ -67,6 +72,9 @@ func TestInfraSettings(t *testing.T) {
 			}
 			if settings.HTTPSPort != tt.wantHTTPSPort {
 				t.Errorf("HTTPSPort = %d, want %d", settings.HTTPSPort, tt.wantHTTPSPort)
+			}
+			if settings.RedirectPort != tt.wantRedirectPort {
+				t.Errorf("RedirectPort = %d, want %d", settings.RedirectPort, tt.wantRedirectPort)
 			}
 			// Fields not set by local provider should always be zero values
 			if len(settings.LoadBalancerAnnotations) != 0 {

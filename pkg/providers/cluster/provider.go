@@ -118,11 +118,25 @@ type InfraSettings struct {
 	// while the modern Bitnami chart serves at the root.
 	KeycloakBasePath string
 
-	// HTTPSPort is the port for the Gateway's HTTPS listener and HTTP-to-HTTPS redirects.
+	// HTTPSPort is the port for the Gateway's HTTPS listener.
 	// Leave as 0 for the standard port 443. NewTemplateData normalizes 0 to 443.
 	// Providers running behind a non-standard HTTPS port (e.g., development on 8443)
 	// can override this.
 	HTTPSPort int
+
+	// HTTPPort is the port for the Gateway's HTTP listener: the ACME HTTP-01
+	// challenge entry point and the HTTP-to-HTTPS redirect. Leave as 0 for the
+	// standard port 80. NewTemplateData normalizes 0 to 80.
+	HTTPPort int
+
+	// RedirectPort is the port placed in HTTP-to-HTTPS redirect targets,
+	// i.e. the HTTPS port users reach from outside. It differs from
+	// HTTPSPort only when the gateway sits behind a port-translating proxy
+	// (gateway listener on 9443, public side on 443): redirecting to the
+	// listener port would send browsers around the proxy. Leave as 0 to
+	// default to 443; providers whose public HTTPS port is not 443 (e.g.
+	// local dev clusters mapping a host port) set it explicitly.
+	RedirectPort int
 
 	// EFSStorageClass is the name of the EFS-backed StorageClass, if available.
 	// Empty when EFS is not enabled. Software packs can use this for ReadWriteMany

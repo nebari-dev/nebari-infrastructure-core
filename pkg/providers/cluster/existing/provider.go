@@ -102,6 +102,11 @@ func (p *Provider) Validate(ctx context.Context, projectName string, clusterConf
 		return err
 	}
 
+	if err := existingCfg.ValidatePorts(); err != nil {
+		span.RecordError(err)
+		return err
+	}
+
 	path, contextName, err := loadAndValidateContext(ctx, existingCfg)
 	if err != nil {
 		span.RecordError(err)
@@ -259,6 +264,9 @@ func (p *Provider) InfraSettings(clusterConfig *config.ClusterConfig) cluster.In
 		if err := config.UnmarshalProviderConfig(context.Background(), rawCfg, &existingCfg); err == nil {
 			settings.StorageClass = existingCfg.GetStorageClass()
 			settings.LoadBalancerAnnotations = existingCfg.LoadBalancerAnnotations
+			settings.HTTPPort = existingCfg.HTTPPort
+			settings.HTTPSPort = existingCfg.HTTPSPort
+			settings.RedirectPort = existingCfg.RedirectPort
 		}
 	}
 

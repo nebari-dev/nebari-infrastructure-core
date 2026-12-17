@@ -364,6 +364,9 @@ func (p *Provider) InfraSettings(cfg *config.ClusterConfig) cluster.InfraSetting
 	if localCfg.HTTPSPort != 0 {
 		settings.HTTPSPort = localCfg.HTTPSPort
 	}
+	// The public HTTPS port of a kind cluster is its mapped host port, so
+	// redirects must name it explicitly rather than the 443 default.
+	settings.RedirectPort = int(hostPort(localCfg.HTTPSPort, defaultHTTPSPort))
 
 	return settings
 }

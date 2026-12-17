@@ -118,12 +118,16 @@ func TestNewTemplateData_WithInfraSettings(t *testing.T) {
 		wantKeycloakBasePath   string
 		wantGatewayHostAddress string
 		wantHTTPSPort          int
+		wantHTTPPort           int
+		wantRedirectPort       int
 	}{
 		{
 			name:             "aws defaults",
 			settings:         cluster.InfraSettings{StorageClass: "gp2"},
 			wantStorageClass: "gp2",
 			wantHTTPSPort:    443,
+			wantHTTPPort:     80,
+			wantRedirectPort: 443,
 		},
 		{
 			name: "hetzner with annotations",
@@ -134,6 +138,8 @@ func TestNewTemplateData_WithInfraSettings(t *testing.T) {
 			wantStorageClass:      "hcloud-volumes",
 			wantLBAnnotationCount: 1,
 			wantHTTPSPort:         443,
+			wantHTTPPort:          80,
+			wantRedirectPort:      443,
 		},
 		{
 			name: "local with host-port gateway",
@@ -144,6 +150,8 @@ func TestNewTemplateData_WithInfraSettings(t *testing.T) {
 			wantStorageClass:       "standard",
 			wantGatewayHostAddress: "127.0.0.1",
 			wantHTTPSPort:          443,
+			wantHTTPPort:           80,
+			wantRedirectPort:       443,
 		},
 		{
 			name: "custom HTTPS port",
@@ -153,6 +161,22 @@ func TestNewTemplateData_WithInfraSettings(t *testing.T) {
 			},
 			wantStorageClass: "standard",
 			wantHTTPSPort:    8443,
+			wantHTTPPort:     80,
+			// Redirect default is the standard 443, not the listener port.
+			wantRedirectPort: 443,
+		},
+		{
+			name: "port-translating proxy: listeners on 9080/9443, public side 443",
+			settings: cluster.InfraSettings{
+				StorageClass: "local-path",
+				HTTPPort:     9080,
+				HTTPSPort:    9443,
+				RedirectPort: 443,
+			},
+			wantStorageClass: "local-path",
+			wantHTTPSPort:    9443,
+			wantHTTPPort:     9080,
+			wantRedirectPort: 443,
 		},
 	}
 	for _, tt := range tests {
@@ -173,6 +197,12 @@ func TestNewTemplateData_WithInfraSettings(t *testing.T) {
 			}
 			if data.HTTPSPort != tt.wantHTTPSPort {
 				t.Errorf("HTTPSPort = %d, want %d", data.HTTPSPort, tt.wantHTTPSPort)
+			}
+			if data.HTTPPort != tt.wantHTTPPort {
+				t.Errorf("HTTPPort = %d, want %d", data.HTTPPort, tt.wantHTTPPort)
+			}
+			if data.RedirectPort != tt.wantRedirectPort {
+				t.Errorf("RedirectPort = %d, want %d", data.RedirectPort, tt.wantRedirectPort)
 			}
 			if data.GatewayHTTPNodePort != cluster.GatewayHTTPNodePort || data.GatewayHTTPSNodePort != cluster.GatewayHTTPSNodePort {
 				t.Errorf("gateway NodePorts = %d/%d, want %d/%d", data.GatewayHTTPNodePort, data.GatewayHTTPSNodePort, cluster.GatewayHTTPNodePort, cluster.GatewayHTTPSNodePort)
@@ -207,6 +237,7 @@ func TestNewTemplateData_KeycloakServiceURL(t *testing.T) {
 func TestGatewayTemplate_WithAnnotations(t *testing.T) {
 	data := TemplateData{
 		Domain:    "test.example.com",
+		HTTPPort:  80,
 		HTTPSPort: 443,
 		LoadBalancerAnnotations: map[string]string{
 			"load-balancer.hetzner.cloud/location": "ash",
@@ -248,6 +279,7 @@ func TestGatewayTemplate_WithAnnotations(t *testing.T) {
 func TestGatewayTemplate_WithoutAnnotations(t *testing.T) {
 	data := TemplateData{
 		Domain:            "test.example.com",
+		HTTPPort:          80,
 		HTTPSPort:         443,
 		CertificateIssuer: "selfsigned-issuer",
 	}
@@ -269,6 +301,38 @@ func TestGatewayTemplate_WithoutAnnotations(t *testing.T) {
 	}
 	if !strings.Contains(output, "kind: Gateway") {
 		t.Error("expected 'kind: Gateway' in rendered output")
+	}
+}
+
+func TestGatewayTemplate_CustomPorts(t *testing.T) {
+	data := TemplateData{
+		Domain:            "test.example.com",
+		HTTPPort:          9080,
+		HTTPSPort:         9443,
+		RedirectPort:      443,
+		CertificateIssuer: "selfsigned-issuer",
+	}
+
+	content, err := templates.ReadFile("templates/manifests/networking/gateway.yaml")
+	if err != nil {
+		t.Fatalf("failed to read gateway template: %v", err)
+	}
+
+	processed, err := processTemplate("manifests/networking/gateway.yaml", content, data)
+	if err != nil {
+		t.Fatalf("processTemplate() error: %v", err)
+	}
+
+	output := string(processed)
+
+	if !strings.Contains(output, "port: 9080") {
+		t.Errorf("expected HTTP listener port 9080 in rendered gateway, got:\n%s", output)
+	}
+	if !strings.Contains(output, "port: 9443") {
+		t.Errorf("expected HTTPS listener port 9443 in rendered gateway, got:\n%s", output)
+	}
+	if strings.Contains(output, "port: 80\n") || strings.Contains(output, "port: 80\r") {
+		t.Errorf("rendered gateway should not contain the hardcoded port 80, got:\n%s", output)
 	}
 }
 
@@ -541,9 +605,9 @@ func TestHTTPToHTTPSRedirectRoute(t *testing.T) {
 	}
 
 	tests := []struct {
-		name      string
-		httpsPort int
-		wantPort  string
+		name         string
+		redirectPort int
+		wantPort     string
 	}{
 		{"default port 443", 443, "port: 443"},
 		{"custom port", 8443, "port: 8443"},
@@ -552,8 +616,8 @@ func TestHTTPToHTTPSRedirectRoute(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			data := TemplateData{
-				Domain:    "test.example.com",
-				HTTPSPort: tt.httpsPort,
+				Domain:       "test.example.com",
+				RedirectPort: tt.redirectPort,
 			}
 
 			processed, err := processTemplate("manifests/networking/routes/http-to-https-redirect.yaml", content, data)
@@ -679,7 +743,9 @@ func TestServiceHTTPRoutes_TargetHTTPSListener(t *testing.T) {
 
 	data := TemplateData{
 		Domain:              "test.example.com",
+		HTTPPort:            80,
 		HTTPSPort:           443,
+		RedirectPort:        443,
 		KeycloakServiceName: "keycloak-keycloakx-http",
 	}
 

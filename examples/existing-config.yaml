@@ -10,6 +10,15 @@ cluster:
     context: "arn:aws:eks:us-west-2:123456789012:cluster/my-nebari"
     storage_class: gp2
 
+    # Gateway listener ports. Defaults are 80/443. Override when those host
+    # ports are taken (e.g. a reverse proxy on the same machine) and forward
+    # public 80 -> http_port and 443 -> https_port to the cluster nodes.
+    # http_port: 9080
+    # https_port: 9443
+    # redirect_port: 443   # port written into HTTP->HTTPS redirect targets.
+    #                    # Defaults to 443; set only when the public HTTPS
+    #                    # endpoint is on a non-standard port.
+
 certificate:
   type: selfsigned
 
