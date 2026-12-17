@@ -444,7 +444,7 @@ defer cleanup()
 | `.github/workflows/publish-starters.yml` | Publishes the starter workspaces to quay.io once the channel carries the release; fired by `release.yml` and retried on a cron |
 | `.github/workflows/starters.yml` | Validates the generated starter workspaces on PRs |
 | `.github/workflows/deployment-tests.yml` | Real-cloud deploy tests, one job per provider |
-| `.github/workflows/image-security.yml` | Lists the images NIC's manifests and charts render, resolves them to digests and scans each platform's image by digest with Trivy, nightly and on PRs that touch pkg/, cmd/imagepin, the scan script, go.mod/go.sum or the workflow; report-only. Scheduled and manual runs on main sign the report (attest job) |
+| `.github/workflows/image-security.yml` | Lists the images NIC's manifests and charts render, resolves them to digests and scans each platform's image by digest with Trivy, nightly and on PRs that touch pkg/, cmd/imagepin, the scan script, go.mod/go.sum or the workflow; report-only, but PR runs fail on a pin whose tag and digest disagree. Scheduled and manual runs on main sign the report (attest job) |
 
 ### Scripts
 
@@ -459,7 +459,7 @@ defer cleanup()
 | `scripts/pre-commit-tofu-lock.sh` | Keeps the OpenTofu lockfile in step with the embedded templates |
 | `scripts/verify-tls-proxy.sh` | Checks a deployment behind a TLS-inspecting corporate proxy |
 | `scripts/image-scan.sh` | Generates SBOMs and Trivy findings for each platform's image, by digest, for every image in an `imagepin` inventory, and the attestation inputs (subjects and report manifest); used by `image-security.yml` and `make images-scan` |
-| `scripts/test-image-scan.sh` | Offline tests for `image-scan.sh` with a stubbed `trivy`: inventory checks, the one-time database download, scanning by digest, platform gaps, unresolved images, retries, failures, the not-assessable markers and the attestation inputs |
+| `scripts/test-image-scan.sh` | Offline tests for `image-scan.sh` with a stubbed `trivy`: inventory checks, the one-time database download, scanning by digest, platform gaps, unresolved images, pins whose tag and digest disagree, retries, failures, the not-assessable markers and the attestation inputs |
 
 ## Key Architectural Principles
 

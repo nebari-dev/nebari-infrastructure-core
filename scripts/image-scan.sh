@@ -18,7 +18,8 @@
 #   findings/<image>__<platform>.json   Trivy findings per image and platform
 #   findings.jsonl                      every finding, one line each, tagged with its image, platform and digests
 #   platform-gaps.txt                   platforms a vendor doesn't publish an image for
-#   failures.txt                        images that couldn't be resolved, pulled or scanned
+#   failures.txt                        images that couldn't be resolved, pulled or scanned, and on pull
+#                                       request and local runs, pins whose tag and digest disagree
 #   retries.txt                         attempts that failed and were retried (e.g. registry 429s)
 #   logs/<image>__<platform>.log        Trivy's errors for each attempt
 #   summary.md                          counts per image and platform (CI appends it to the job summary)
@@ -46,6 +47,14 @@
 # functional failures: the Trivy databases couldn't be downloaded, an image
 # couldn't be resolved when the inventory was built, or an image couldn't be
 # pulled or scanned.
+#
+# On pull requests and local runs (GITHUB_EVENT_NAME pull_request or unset) it
+# also exits 1 on a pin whose tag no longer resolves to the pinned digest, or
+# whose tag couldn't be looked up (the inventory's tagMismatch and
+# tagCheckError): reviewers would read a version that isn't the image that
+# runs. Every image is still scanned first. Any other event, such as the
+# scheduled and manual runs, only lists those pins in the summary, so a tag
+# re-pushed upstream doesn't make the nightly report incomplete and unsigned.
 #
 # RETRY_DELAY (default 20) is the back-off in seconds before the second attempt;
 # the third waits twice that. scripts/test-image-scan.sh sets it to 0.
@@ -102,6 +111,13 @@ results="$out/logs/results.jsonl" # one line per target: its outcome
 jq -r '.images[] | select(.error) | "unresolved  \(.ref): \(.error)"' "$inventory" >>"$failures"
 jq -c '.images[] | select(.error) | {image: .ref, status, setBy, sources, platform: "", outcome: "unresolved"}' \
   "$inventory" >>"$results"
+
+# Pins whose tag and digest disagree fail pull request and local runs (see the
+# header). The summary lists them on every run.
+if [[ "${GITHUB_EVENT_NAME:-pull_request}" == "pull_request" ]]; then
+  jq -r '.images[] | select(.tagMismatch or .tagCheckError) | "tag         \(.ref): \(.tagMismatch // .tagCheckError)"' \
+    "$inventory" >>"$failures"
+fi
 
 # Platforms a vendor doesn't publish: a limitation for deployments there.
 jq -r '.images[] | select(.scanRef) | .ref as $r | (.missingPlatforms // [])[] | "\($r)  not published for \(.)"' \
@@ -239,7 +255,7 @@ done >"$out/findings.jsonl"
 
 # Counts per image and platform; every target listed (including ones with no
 # findings), then the platform gaps, pins whose tag no longer matches their
-# digest, and any functional failures. The inventory's notes name what
+# digest, and any failures. The inventory's notes name what
 # rendering can't see; they come before the table so a clean table isn't read
 # as "everything is clean".
 jq -rs --slurpfile inv "$inventory" --slurpfile f "$out/findings.jsonl" --rawfile fail "$failures" --rawfile gaps "$gaps" --rawfile retries "$retries" '
@@ -292,7 +308,7 @@ jq -rs --slurpfile inv "$inventory" --slurpfile f "$out/findings.jsonl" --rawfil
       "", "```", ($tags[] | "\(.ref): \(.tagMismatch // .tagCheckError)"), "```"
      else empty end),
     (if ($fail | length) > 0 then
-      "", "### Functional failures", "", "```", ($fail | rtrimstr("\n")), "```"
+      "", "### Failures", "", "```", ($fail | rtrimstr("\n")), "```"
      else empty end)
 ' "$results" >"$out/summary.md"
 
@@ -347,6 +363,6 @@ cat "$out/summary.md"
 
 if [[ -s "$failures" ]]; then
   echo "" >&2
-  echo "FAIL: $(wc -l <"$failures") image(s) or image scan(s) could not be resolved or completed; see $failures" >&2
+  echo "FAIL: $(wc -l <"$failures") failure(s): images or image scans that could not be resolved or completed, or pins whose tag and digest disagree; see $failures" >&2
   exit 1
 fi

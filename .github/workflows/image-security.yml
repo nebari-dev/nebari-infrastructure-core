@@ -13,9 +13,12 @@ name: Container Image Security
 # when the inventory was built, and a tag can move between a scan and a
 # deployment.
 #
-# Report-only: findings never fail this workflow. It fails only on functional
+# Report-only: findings never fail this workflow. It fails on functional
 # failures: NIC can't be rendered, the Trivy databases can't be downloaded,
-# or an image can't be resolved, pulled or scanned.
+# or an image can't be resolved, pulled or scanned. On pull requests it also
+# fails when a pin's tag no longer resolves to its pinned digest, or can't be
+# looked up; scheduled and manual runs only list those pins in the summary,
+# so the report stays complete and, on main, signed.
 #
 # Scheduled and manual runs on main sign the report (the attest job). Every
 # other run, PRs included, shows in its summary what would have been signed.
@@ -146,7 +149,7 @@ jobs:
           fi
 
       - name: Attestation dry run
-        if: success() && !(github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'))
+        if: always() && hashFiles('dist/image-scan/attestation/predicate.json') != '' && !(github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'))
         run: |
           p=dist/image-scan/attestation/predicate.json
           {
@@ -159,6 +162,10 @@ jobs:
             echo "- **Predicate:** \`sha256:$(sha256sum "$p" | cut -d' ' -f1)\`, covering $(jq '.images | length' "$p") image/platform reports"
             echo "- **Complete scan:** $(jq .complete "$p")"
             echo ""
+            if [[ "$(jq .complete "$p")" != true ]]; then
+              echo "The scan was incomplete (see \`failures.txt\` in the artifact), so the attest job would refuse to sign it."
+              echo ""
+            fi
             echo "Both files are in the \`attestation/\` folder of the artifact."
           } >> "$GITHUB_STEP_SUMMARY"
 
