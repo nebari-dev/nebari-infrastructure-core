@@ -285,9 +285,9 @@ func TestKeycloakManifests_ImagePin(t *testing.T) {
 // TestCollectorInitContainer_DigestPinned verifies that the OpenTelemetry
 // Collector's ensure-overrides init container, which copies a software
 // pack's collector override into place, stays pinned by sha256 digest. Its
-// image is written as busybox@sha256:... with no tag, so pinnedImages, whose
-// entries pair a tag with a digest, can't describe it. Like the other digest
-// tests, this checks the digest's form only.
+// image (busybox:1.37.0@sha256:...) sits in the initContainers list, which
+// the dotted map paths in pinnedImages can't reach, so it is checked here.
+// Like the other digest tests, this checks the digest's form only.
 func TestCollectorInitContainer_DigestPinned(t *testing.T) {
 	v, err := lookupPath(renderValuesMap(t, "values/opentelemetry-collector/base.yaml"), "initContainers")
 	if err != nil {

@@ -205,7 +205,8 @@ jobs:
       # per-platform) is a subject, and the signed predicate is a manifest of
       # the report files' hashes and finding counts. NIC verifies it by digest
       # through GitHub's attestation API, e.g.
-      #   gh attestation verify oci://<image>@<digest>       #     --repo nebari-dev/nebari-infrastructure-core --predicate-type <REPORT_PREDICATE_TYPE>
+      #   gh attestation verify oci://<image>@<digest> \
+      #     --repo nebari-dev/nebari-infrastructure-core --predicate-type <REPORT_PREDICATE_TYPE>
       #
       # Admission controllers (e.g. the Sigstore Policy Controller) need
       # attestations stored in the image's own registry. NIC deploys vendor
