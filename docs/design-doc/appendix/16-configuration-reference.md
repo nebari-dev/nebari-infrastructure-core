@@ -155,6 +155,13 @@ cluster:
     #   chart_version: "9.57.0"
     #   image_tag: v1.34.0                     # default derives from the cluster's k8s minor
 
+    # Optional: NetworkPolicy enforcement by the VPC CNI (default: enabled)
+    # Upgrading an existing cluster starts enforcing every NetworkPolicy already
+    # on it; see docs/operations/aws-network-policy.md.
+    # network_policy:
+    #   enabled: true
+    #   event_logs: false                      # log allow/deny decisions on each node
+
     # Optional: EFS shared storage
     efs:
       enabled: true

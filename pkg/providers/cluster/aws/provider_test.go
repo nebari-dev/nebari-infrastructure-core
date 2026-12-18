@@ -7,6 +7,7 @@ import (
 
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
 	"github.com/nebari-dev/nebari-infrastructure-core/pkg/providers/cluster"
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/status"
 )
 
 // Compile-time interface compliance check
@@ -295,6 +296,38 @@ func TestInfraSettings_LoadBalancerScheme(t *testing.T) {
 			settings := p.InfraSettings(&config.ClusterConfig{Providers: tt.providers})
 			if got := settings.LoadBalancerAnnotations[schemeKey]; got != tt.wantScheme {
 				t.Errorf("scheme annotation: got %q, want %q", got, tt.wantScheme)
+			}
+		})
+	}
+}
+
+func TestSendNetworkPolicyWarnings(t *testing.T) {
+	tests := []struct {
+		name        string
+		config      Config
+		wantWarning bool
+	}{
+		{name: "unset warns", config: Config{}, wantWarning: true},
+		{name: "explicit true is silent", config: Config{NetworkPolicy: &NetworkPolicyConfig{Enabled: boolPtr(true)}}, wantWarning: false},
+		{name: "explicit false is silent", config: Config{NetworkPolicy: &NetworkPolicyConfig{Enabled: boolPtr(false)}}, wantWarning: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ch := make(chan status.Update, 8)
+			ctx := status.WithChannel(context.Background(), ch)
+
+			sendNetworkPolicyWarnings(ctx, &tt.config)
+			close(ch)
+
+			var got bool
+			for u := range ch {
+				if u.Level == status.LevelWarning && strings.Contains(u.Message, "aws-network-policy.md") {
+					got = true
+				}
+			}
+			if got != tt.wantWarning {
+				t.Fatalf("network policy warning sent = %v, want %v", got, tt.wantWarning)
 			}
 		})
 	}
