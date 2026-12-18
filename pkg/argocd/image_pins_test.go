@@ -300,7 +300,10 @@ func TestCollectorInitContainer_DigestPinned(t *testing.T) {
 			continue
 		}
 		ref, _ := c["image"].(string)
-		_, _, digest := splitImageRef(ref)
+		_, tag, digest := splitImageRef(ref)
+		if tag == "" || tag == "latest" {
+			t.Errorf("image %q: tag is %q; record a version tag beside the digest", ref, tag)
+		}
 		if problem := digestProblem(digest); problem != "" {
 			t.Errorf("image %q: %s", ref, problem)
 		}
