@@ -18,15 +18,19 @@ type Config struct {
 	ResourceGroupName string `yaml:"resource_group_name,omitempty"`
 	// CreateResourceGroup is tri-state: nil = infer (true unless ResourceGroupName
 	// is set), &true = always create, &false = never create (must supply ResourceGroupName).
-	CreateResourceGroup   *bool                `yaml:"create_resource_group,omitempty"`
-	KubernetesVersion     string               `yaml:"kubernetes_version,omitempty"`
-	SKUTier               string               `yaml:"sku_tier,omitempty"`
-	PrivateClusterEnabled bool                 `yaml:"private_cluster_enabled,omitempty"`
-	AuthorizedIPRanges    []string             `yaml:"authorized_ip_ranges,omitempty"`
-	Network               *NetworkConfig       `yaml:"network,omitempty"`
-	NodeGroups            map[string]NodeGroup `yaml:"node_groups"`
-	Tags                  map[string]string    `yaml:"tags,omitempty"`
-	Files                 *FilesConfig         `yaml:"files,omitempty"`
+	CreateResourceGroup   *bool    `yaml:"create_resource_group,omitempty"`
+	KubernetesVersion     string   `yaml:"kubernetes_version,omitempty"`
+	SKUTier               string   `yaml:"sku_tier,omitempty"`
+	PrivateClusterEnabled bool     `yaml:"private_cluster_enabled,omitempty"`
+	AuthorizedIPRanges    []string `yaml:"authorized_ip_ranges,omitempty"`
+	// WorkloadIdentityEnabled lets pods use federated service accounts to get
+	// Microsoft Entra tokens without stored secrets. Defaults to false.
+	// The cluster's OIDC issuer is always enabled.
+	WorkloadIdentityEnabled bool                 `yaml:"workload_identity_enabled,omitempty"`
+	Network                 *NetworkConfig       `yaml:"network,omitempty"`
+	NodeGroups              map[string]NodeGroup `yaml:"node_groups"`
+	Tags                    map[string]string    `yaml:"tags,omitempty"`
+	Files                   *FilesConfig         `yaml:"files,omitempty"`
 }
 
 // FilesConfig enables a ReadWriteMany StorageClass backed by Azure Files over

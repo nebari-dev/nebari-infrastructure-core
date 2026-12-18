@@ -323,6 +323,7 @@ cluster:
     kubernetes_version: "1.34"                 # optional; "1.34" or "1.34.0"
     sku_tier: Free                             # optional; passed through to the module (default "Free")
     private_cluster_enabled: false
+    # workload_identity_enabled: true          # optional; AKS workload identity (default false)
 
     # Restrict API server access to specific CIDRs. [] means open.
     # authorized_ip_ranges:
