@@ -180,6 +180,116 @@ spec:
 			if err := inv.manifest([]byte(tt.doc), origin{source: src, nicManifest: true}); err != nil {
 				t.Fatal(err)
 			}
+			inv.finishNotes()
+			refs := []string{}
+			for ref := range inv.images {
+				refs = append(refs, ref)
+			}
+			sort.Strings(refs)
+			if want := append([]string{}, tt.wantRefs...); !reflect.DeepEqual(refs, want) {
+				t.Errorf("refs = %v, want %v", refs, want)
+			}
+			if !reflect.DeepEqual(inv.notes, tt.wantNotes) {
+				t.Errorf("notes = %q, want %q", inv.notes, tt.wantNotes)
+			}
+		})
+	}
+}
+
+// TestEnvoyProxyMergedOverDefault covers an EnvoyProxy that sets no proxy
+// image but merges over Envoy Gateway's default EnvoyProxy: it needs no note
+// when the Envoy Gateway configuration (rendered from the chart, in either
+// order) names the default's image, and still gets one when it doesn't or
+// when the EnvoyProxy replaces the default.
+func TestEnvoyProxyMergedOverDefault(t *testing.T) {
+	const src = "manifests/test.yaml"
+	const image = "docker.io/envoyproxy/envoy:distroless-v1.39.6"
+	proxy := func(mergeType string) string {
+		return `apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata: {name: nebari-proxy-config, namespace: envoy-gateway-system}
+spec:
+  mergeType: ` + mergeType + `
+  provider:
+    kubernetes:
+      envoyDeployment:
+        container:
+          resources: {requests: {cpu: 100m}}
+`
+	}
+	config := func(kind, proxyImage string) string {
+		container := "{}"
+		if proxyImage != "" {
+			container = "{image: " + proxyImage + "}"
+		}
+		return `apiVersion: v1
+kind: ConfigMap
+metadata: {name: envoy-gateway-config, namespace: envoy-gateway-system}
+data:
+  envoy-gateway.yaml: |
+    apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: ` + kind + `
+    envoyProxy:
+      provider:
+        type: Kubernetes
+        kubernetes:
+          envoyDeployment:
+            container: ` + container + `
+    provider:
+      type: Kubernetes
+`
+	}
+	replaceNote := src + ": EnvoyProxy envoy-gateway-system/nebari-proxy-config sets no proxy image, so the data-plane proxy runs the Envoy Gateway controller's built-in default image, which is not in this inventory and is not scanned."
+	mergedNote := src + ": EnvoyProxy envoy-gateway-system/nebari-proxy-config sets no proxy image and merges over Envoy Gateway's default EnvoyProxy, which sets none either, so the data-plane proxy runs the Envoy Gateway controller's built-in default image, which is not in this inventory and is not scanned."
+
+	tests := []struct {
+		name      string
+		docs      []string
+		wantRefs  []string
+		wantNotes []string
+	}{
+		{
+			name:     "StrategicMerge over a default that names the image",
+			docs:     []string{proxy("StrategicMerge"), config("EnvoyGateway", image)},
+			wantRefs: []string{image},
+		},
+		{
+			name:     "configuration rendered before the EnvoyProxy",
+			docs:     []string{config("EnvoyGateway", image), proxy("JSONMerge")},
+			wantRefs: []string{image},
+		},
+		{
+			name:      "Replace drops the default's image",
+			docs:      []string{proxy("Replace"), config("EnvoyGateway", image)},
+			wantRefs:  []string{image},
+			wantNotes: []string{replaceNote},
+		},
+		{
+			name:      "default names no image",
+			docs:      []string{proxy("StrategicMerge"), config("EnvoyGateway", "")},
+			wantNotes: []string{mergedNote},
+		},
+		{
+			name:      "no Envoy Gateway configuration rendered",
+			docs:      []string{proxy("StrategicMerge")},
+			wantNotes: []string{mergedNote},
+		},
+		{
+			name:      "ConfigMap that is not an Envoy Gateway configuration",
+			docs:      []string{proxy("StrategicMerge"), config("SomethingElse", image)},
+			wantRefs:  []string{image},
+			wantNotes: []string{mergedNote},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inv := newInventory()
+			for _, doc := range tt.docs {
+				if err := inv.manifest([]byte(doc), origin{source: src, nicManifest: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inv.finishNotes()
 			refs := []string{}
 			for ref := range inv.images {
 				refs = append(refs, ref)

@@ -1,12 +1,28 @@
 # The control plane image is pinned to the chart version (gateway-helm
 # v1.9.4 runs gateway v1.9.4) so a chart bump and an image bump can't drift
 # apart; bump it together with targetRevision in apps/envoy-gateway.yaml.
-# The data-plane proxy image is not set here: the controller's built-in
-# default (distroless-v1.39.6 in v1.9.4) applies.
+#
+# ratelimit and envoyProxy pin the two images the controller deploys itself:
+# the rate limit service and the data-plane proxy. Their tags follow Envoy's
+# own releases, not the chart version. Each is the default the controller
+# release builds in, with the same digest (DefaultRateLimitImage and
+# DefaultEnvoyProxyImage in api/v1alpha1/shared_types.go, v1.9.4), so
+# bump them to the new release's defaults with every Envoy Gateway bump. The
+# chart writes both into the controller's configuration. The proxy image
+# becomes the default EnvoyProxy's; NIC's EnvoyProxy
+# (manifests/networking/envoyproxy.yaml) merges over that default
+# (mergeType: StrategicMerge), so the proxy pods run this image. The rate
+# limit service runs only if Envoy Gateway rate limiting is configured,
+# which NIC's values don't do; the pin keeps it off a bare tag if that
+# changes.
 global:
   images:
     envoyGateway:
-      image: docker.io/envoyproxy/gateway:v1.9.4
+      image: docker.io/envoyproxy/gateway:v1.9.4@sha256:defcc385af0998a5e879d56c2760825cd6f107b2ddd62002166c3731f8173164
+    ratelimit:
+      image: docker.io/envoyproxy/ratelimit:3dfe2f9a@sha256:c695e3a40d6047621ed05346147f23c919beb50a7943b1e32a241b549362a93f
+    envoyProxy:
+      image: docker.io/envoyproxy/envoy:distroless-v1.39.6@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994
 config:
   envoyGateway:
     gateway:
