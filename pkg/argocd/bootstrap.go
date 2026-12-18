@@ -26,6 +26,12 @@ metadata:
   labels:
     app.kubernetes.io/part-of: nebari-foundational
     app.kubernetes.io/managed-by: nebari-infrastructure-core
+  # Keep the root app on client-side diff. It is the one app that syncs
+  # with client-side apply, and server-side diff misses a field removed
+  # from a resource last applied that way, so a commit whose only change
+  # to a child Application is a removed field would read as Synced.
+  annotations:
+    argocd.argoproj.io/compare-options: ServerSideDiff=false
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:

@@ -23,6 +23,11 @@ const (
 	// gained in 3.4 (argoproj/argo-cd#26768, cherry-picked to release-3.4
 	// as #26919). Downgrading below 3.4 would make overlays fail silently
 	// rather than error.
+	//
+	// Also keep it out of GHSA-3v3m-wc6v-x4x3 (>=3.2.0 <3.2.11 and
+	// >=3.3.0 <3.3.9): a secret-extraction bug in argocd-server's
+	// ServerSideDiff API, which is reachable on those versions whether or not
+	// controller.diff.server.side is set. v3.5.7 is not affected.
 	// renovate: datasource=helm depName=argo-cd registryUrl=https://argoproj.github.io/argo-helm
 	defaultChartVersion = "10.11.7"
 
@@ -177,6 +182,32 @@ func DefaultConfig() Config {
 			"configs": map[string]any{
 				"params": map[string]any{
 					"server.insecure": true,
+					// Compute every Application's diff with a server-side
+					// dry-run apply. Without it, the foundational apps, which
+					// sync with ServerSideApply=true, get Argo CD's
+					// structured-merge diff (controller/state.go in v3.5.7).
+					// That diff is still computed client-side, and upstream
+					// has discontinued it because it mishandles CRDs that
+					// default fields: a field the API server fills in from a
+					// CRD default (an HTTPRoute's parentRefs group and kind,
+					// for one) reads as drift and the app never leaves
+					// OutOfSync. A dry-run apply as Argo CD's own field
+					// manager returns the object as the API server would
+					// store it, defaults included, so templates no longer pin
+					// upstream defaults to stay Synced (#513).
+					//
+					// This param is controller-wide, so software-pack
+					// Applications get it too; one opts out with the
+					// argocd.argoproj.io/compare-options: ServerSideDiff=false
+					// annotation, as the root app does (bootstrap.go).
+					//
+					// The dry-run also keeps fields another field manager
+					// owns, which hides the drift from the listeners
+					// nebari-operator adds to the Gateway. But the two
+					// controllers still co-own that list. ADR-0011 is the fix
+					// for that; a Synced gateway-config does not mean it is
+					// solved.
+					"controller.diff.server.side": true,
 				},
 				"cm": map[string]any{
 					"resource.customizations.health.postgresql.cnpg.io_Cluster": cnpgClusterHealthLua,
