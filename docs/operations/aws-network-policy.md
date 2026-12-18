@@ -26,6 +26,8 @@ NIC now sends the vpc-cni addon its full configuration on every deploy, and EKS 
 aws eks describe-addon --cluster-name <cluster> --addon-name vpc-cni --query addon.configurationValues
 ```
 
+That includes strict mode. If someone turned it on by hand (`NETWORK_POLICY_ENFORCING_MODE=strict` on the addon), the first deploy after the upgrade puts the cluster back in standard mode. In standard mode a pod no policy selects accepts all traffic, so those pods lose the default-deny they had, and `enabled: false` does not avoid it. Before upgrading such a cluster, give every pod that relied on strict mode a policy of its own. Strict mode through NIC is tracked in [#800](https://github.com/nebari-dev/nebari-infrastructure-core/issues/800).
+
 ## Configuration
 
 ```yaml
