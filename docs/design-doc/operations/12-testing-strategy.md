@@ -11,12 +11,12 @@ NIC has four testing levels today, plus one (health) that is planned but not yet
 - **Conventions**: Table-driven tests (per [`AGENTS.md`](../../../AGENTS.md)). Interfaces are injected so concrete dependencies (AWS SDK, Helm, k8s client) can be mocked.
 - **Where they run**: Every push and PR via `.github/workflows/ci.yml`, with `-race` and coverage.
 
-### Integration tests (LocalStack)
+### Integration tests (AWS Emulator)
 
-- **Scope**: AWS provider's state-bucket lifecycle and tofu invocation, against [LocalStack](https://localstack.cloud/).
-- **Runner**: `make test-integration` (testcontainers-managed LocalStack; requires Docker).
+- **Scope**: AWS provider's state-bucket lifecycle (STS bucket naming, create, versioning, public access block, destroy of a versioned bucket), against [AWS Emulator](https://github.com/aws/aws-emulator), and the real `Provider.Deploy` and `Provider.Destroy` up to and including tofu apply and destroy of the embedded templates for the same cluster config the real-AWS deployment test uses (`.github/fixtures/deploy/aws-config.yaml`), checking the cluster and state bucket exist after deploy and are gone after destroy. After tofu apply, Deploy and Destroy reach the cluster's Kubernetes API through NIC's kubeconfig (token from the aws CLI), but the emulator's Kubernetes API lacks what the post-apply steps need (protobuf StorageClass create, StorageClass PATCH, Secrets for Helm, CRDs, all-namespaces lists), so Deploy stops at the first EBS StorageClass write and the Helm installs are not covered; the gaps are listed in `isEmulatorKubernetesGap` in the test. The tofu test is skipped on macOS: the EKS module's tls provider must trust the emulator's CA through `SSL_CERT_FILE`, which Go ignores there.
+- **Runner**: `make test-integration` (builds the emulator image from `pkg/providers/cluster/aws/testdata/aws-emulator/Dockerfile`; requires Docker, or set `AWS_EMULATOR_BIN` to an `aws-emulator` binary to run it without Docker). Upstream ships only an unversioned package, so each run uses the newest emulator.
 - **Build tag**: `integration`. Unit-only runs (the default and what CI runs) exclude these via the absence of `-tags=integration`.
-- **Where they run**: Locally, on demand. Not currently wired into CI.
+- **Where they run**: Locally, on demand, and in the `Integration tests (AWS Emulator)` job of `.github/workflows/ci.yml` on every push and PR.
 
 ### Deployment tests (real infrastructure)
 
@@ -52,7 +52,7 @@ Coverage hygiene is enforced through review:
 
 | Need | Tool |
 |------|------|
-| AWS API mocking | LocalStack, managed by testcontainers (`make test-integration`) |
+| AWS API mocking | AWS Emulator in Docker (`make test-integration`) |
 | Kubernetes object mocking | `k8s.io/client-go/kubernetes/fake` |
 | Helm SDK mocking | The `Helm` interface in `pkg/helm` with fake implementations |
 | Filesystem mocking | `github.com/spf13/afero` (used in `pkg/tofu` and elsewhere) |
@@ -80,7 +80,7 @@ Highlights:
 - Unit tests run with `-race` and coverage.
 - All GitHub Actions are SHA-pinned, enforced by `check-action-pins.sh`.
 - A `govulncheck` gate fails the build on known vulnerabilities.
-- The LocalStack integration tests are still not wired into CI; the Kind-based `Deploy & user journeys` job is the end-to-end smoke test, and since the journey suite runs there it now checks platform behaviour and not only deployment success.
+- The AWS Emulator integration tests run in CI but stop at the first Kubernetes write after tofu apply; the Kind-based `Deploy & user journeys` job is the end-to-end smoke test, and since the journey suite runs there it now checks platform behaviour and not only deployment success.
 - `deployment-tests.yml` runs on `release: published` as well as on demand, so a journey failure there fails the release workflow. That is deliberate -- a platform a user cannot log in to should not ship quietly -- but it is the reason the journey step is bounded and the suite skips rather than fails on absent or unsupportable components.
 
 Other workflows in `.github/workflows/`:
@@ -108,7 +108,7 @@ The deployment tests depend on setup that lives in repo settings and sibling rep
 - `make test` - run unit tests
 - `make test-race` - unit tests with `-race`
 - `make test-coverage` - unit tests with coverage report
-- `make test-integration` - integration tests against testcontainers-managed LocalStack (requires Docker)
+- `make test-integration` - integration tests against AWS Emulator in Docker (requires Docker)
 - `make lint` - `golangci-lint run`
 - `make check` - `fmt`, `vet`, `lint`, `test`
 - `nic deploy -f examples/local-config.yaml` - end-to-end deploy onto a local Kind cluster. The local provider creates the Kind cluster (reusing it if present), then bootstraps ArgoCD and the foundational apps.
@@ -146,4 +146,4 @@ A few representative cases:
 - Wire integration tests into CI (likely as a separate, slower workflow with a manual trigger).
 - Run the deployment tests on a schedule (nightly or weekly) in addition to releases and manual dispatch.
 - Implement the `nic health check` subcommand and a paired test harness.
-- Add Hetzner-specific integration tests (LocalStack analogue does not exist; may require recorded HTTP fixtures against the Hetzner Cloud API).
+- Add Hetzner-specific integration tests (no AWS Emulator analogue exists; may require recorded HTTP fixtures against the Hetzner Cloud API).

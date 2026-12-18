@@ -70,7 +70,7 @@ make lint               # golangci-lint, the same config CI uses
 make fmt                # gofmt -s -w
 make vet                # go vet
 make check              # fmt + vet + lint + test in one shot
-make test-integration   # testcontainers-based, needs Docker, slower
+make test-integration   # AWS Emulator in Docker, needs Docker, slower
 make test-coverage      # coverage report
 make test-race          # race detector
 make vuln               # govulncheck gate

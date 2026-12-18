@@ -63,7 +63,7 @@ The specific commit dates for the 2026 entries can be reconstructed from git his
 
 | Risk | Impact | Mitigation |
 | ---- | ------ | ---------- |
-| Cloud API changes | High | Pinned SDK versions; integration tests against LocalStack; monitor API deprecations |
+| Cloud API changes | High | Pinned SDK versions; integration tests against AWS Emulator; monitor API deprecations |
 | Kubernetes version skew | Medium | Test against N, N-1, N-2; document supported versions per provider |
 | ArgoCD application failures | High | Sync waves enforce ordering; ArgoCD self-heal handles drift; manual `argocd app sync` as override |
 | State corruption (AWS) | Critical | S3 versioning enabled; native lockfile-based locking; validation at parse time |

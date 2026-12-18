@@ -26,7 +26,7 @@ NIC releases on a `v0.x` line, with release candidates (`v0.Y.0-rc.N`) ahead of 
 | AWS S3 state backend with `use_lockfile = true` and auto-managed bucket lifecycle | ✅ |
 | NIC CLI (`deploy`, `destroy`, `validate`, `kubeconfig`, `version`) | ✅ |
 | `status` / `plan` / `state` / `unlock` subcommands | ⏳ |
-| Integration tests against testcontainers-managed LocalStack via `make test-integration` | ✅ |
+| Integration tests against AWS Emulator via `make test-integration` | ✅ |
 | CI: unit tests + lint + race + coverage upload | ✅ |
 
 ## 13.2 Phase 2: Foundational Software

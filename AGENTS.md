@@ -59,7 +59,7 @@ make install                  # go install to $GOPATH/bin
 ```bash
 make test                     # alias for test-unit
 make test-unit                # go test -v -short ./...
-make test-integration         # testcontainers-based, requires Docker
+make test-integration         # AWS Emulator in Docker, requires Docker
 make test-all                 # unit + integration
 make test-coverage            # coverage report
 make test-race                # race detector
@@ -486,7 +486,7 @@ an unauthenticated download.
 - **Never disable tests to get them passing** - fix the underlying issue.
 
 ### Integration Tests
-- `make test-integration` runs the AWS provider's integration tests (build tag `integration`) using [testcontainers](https://golang.testcontainers.org/); requires Docker.
+- `make test-integration` runs the AWS provider's integration tests (build tag `integration`) against [AWS Emulator](https://github.com/aws/aws-emulator), built from `pkg/providers/cluster/aws/testdata/aws-emulator/Dockerfile`; requires Docker.
 
 ### User Journey Tests (end-to-end)
 - `tests/user_journeys/` is a pixi-managed Python/pytest suite that verifies what a user can DO on a deployed platform (sign in through Keycloak, get durable storage, be admitted to or refused from a UI, reach the gateway over a valid TLS chain), as opposed to whether `nic deploy` succeeded. See [ADR-0017](docs/adr/0017-user-journey-tests-for-foundational-software.md) and `tests/user_journeys/README.md`.
