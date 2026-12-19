@@ -4,8 +4,8 @@
 README is generated from the Go config types by `cmd/docgen`, the same tool that
 generates `docs/configuration/` and `docs/reference/cli/`.
 
-- `manifest.json` — index the docs site fetches first (`providers` — the cluster
-  providers, under the name the docs site already consumes — plus `dns`,
+- `manifest.json` — the index a consumer reads first (`providers` — the cluster
+  providers, under the name the docs proof of concept read — plus `dns`,
   `repository`, and `top_level`); carries a `_comment` marker since JSON has no
   comment syntax.
 - `nebari-config.json` — the top-level `nebari-config.yaml` schema.
@@ -34,9 +34,13 @@ appear here *and* in the markdown reference. Don't restate them in the godoc.
 
 ## Consumers
 
-The `nebari-docs` site fetches `manifest.json` and the referenced files at
-runtime to render the configuration reference. Tagging a release gives that
-reference a versioned schema for free.
+These files are built for the `nebari-docs` site, which is meant to fetch
+`manifest.json` and the referenced files at runtime to render the configuration
+reference, with a versioned schema for each tagged release. No docs page
+consumes them yet: the proof of concept that did
+([nebari-docs#710](https://github.com/nebari-dev/nebari-docs/pull/710)) was
+closed unmerged when the site moved to Astro and Starlight, and is to be redone
+against the new layout.
 
 These documents also validate a real `nebari-config.yaml`, which is what makes
 them useful to an editor or LSP. `pkg/nic.TestExampleConfigsMatchGeneratedSchemas`

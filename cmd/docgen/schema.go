@@ -196,13 +196,14 @@ func writeSchema(ctx context.Context, outDir, relPath string, t reflect.Type, ti
 	return nil
 }
 
-// manifest is the shape of schemas/manifest.json. The docs site fetches
-// this first to discover what schemas exist, then fetches each referenced
-// file. Adding a provider extends its category's list automatically.
+// manifest is the shape of schemas/manifest.json. A consumer (the docs site
+// is the intended one) reads this first to discover what schemas exist, then
+// fetches each referenced file. Adding a provider extends its category's list
+// automatically.
 //
 // "providers" holds the cluster providers rather than every provider; it
-// predates the other categories and keeps its name so the docs site's existing
-// consumer doesn't break. Names here are provider names, not filenames - see
+// predates the other categories and keeps the name the nebari-docs proof of
+// concept was written against. Names here are provider names, not filenames - see
 // schemaFileName for how a category qualifies them on disk.
 type manifest struct {
 	Comment    string   `json:"_comment"`

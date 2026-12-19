@@ -553,7 +553,7 @@ References:
 - **`docs/design-doc/`** - Living design docs (architecture / implementation / operations / appendix)
 - **`docs/reference/cli/`** - Generated CLI command reference (from `internal/cli`'s cobra tree; regenerate with `make docs`)
 - **`docs/configuration/`** - Generated configuration reference (from provider config structs; regenerate with `make docs`)
-- **`schemas/`** - Generated JSON Schema for `nebari-config.yaml` and each registered provider, consumed by the docs site (regenerate with `make docs`)
+- **`schemas/`** - Generated JSON Schema for `nebari-config.yaml` and each registered provider, built for the docs site (no docs page consumes it yet; see `schemas/README.md`) and editor validation (regenerate with `make docs`)
 - **`docs/local-kind-development.md`** - Local Kind workflow
 - **`docs/plans/`** - In-flight implementation plans
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** - The human-facing contribution process

@@ -47,8 +47,8 @@ func TestGenerateSchemasWritesRegisteredProviders(t *testing.T) {
 		t.Errorf("manifest _comment = %v, want the generated-file marker", manifest["_comment"])
 	}
 
-	// Every provider the manifest advertises must have a file behind it - the
-	// docs site fetches manifest.json first and then follows those names.
+	// Every provider the manifest advertises must have a file behind it - a
+	// consumer reads manifest.json first and then follows those names.
 	for _, key := range []string{"providers", "dns", "repository"} {
 		names, ok := manifest[key].([]any)
 		if !ok {
