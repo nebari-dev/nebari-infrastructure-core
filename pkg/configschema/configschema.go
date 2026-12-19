@@ -11,8 +11,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
 
 	"github.com/invopop/jsonschema"
 	"go.opentelemetry.io/otel"
@@ -80,6 +82,16 @@ type InlineMap struct {
 	// where the enclosing field is itself optional: the constraint applies
 	// only once the block appears.
 	ExactlyOne bool
+
+	// ValueRefs gives, per key, the URI of the schema that key's value must
+	// satisfy, emitted as a $ref. A relative URI resolves against the
+	// generated document's own location, so a sibling file works without an
+	// $id. A key with no entry here is described only as an object.
+	//
+	// Without it, a whole-file validator checks nothing inside the map's
+	// values - which is all an editor gets, since it sees only the one schema
+	// named in the file's $schema line.
+	ValueRefs map[string]string
 }
 
 // Generate renders the schema for the given type in the requested format.
@@ -156,12 +168,21 @@ func applyInlineMaps(schema *jsonschema.Schema, inlineMaps map[string]InlineMap)
 		}
 
 		// The map's values are the provider blocks themselves. They are
-		// described by their own schema documents, so constrain the kind
-		// here and leave the contents to those. The reflected (empty)
-		// property set is dropped rather than left to marshal as `{}`,
-		// which reads as "this object has no fields".
+		// described by their own schema documents: constrain the kind here,
+		// and point each key at its document when ValueRefs names one. The
+		// reflected (empty) property set is dropped rather than left to
+		// marshal as `{}`, which reads as "this object has no fields".
 		def.Properties = nil
 		def.AdditionalProperties = &jsonschema.Schema{Type: "object"}
+
+		// A key with a schema of its own is validated against it. Keys are
+		// added in sorted order so the generated file is deterministic.
+		if len(spec.ValueRefs) > 0 {
+			def.Properties = jsonschema.NewProperties()
+			for _, k := range slices.Sorted(maps.Keys(spec.ValueRefs)) {
+				def.Properties.Set(k, &jsonschema.Schema{Ref: spec.ValueRefs[k]})
+			}
+		}
 
 		if len(spec.AllowedKeys) > 0 {
 			allowed := make([]any, len(spec.AllowedKeys))

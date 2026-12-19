@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/goccy/go-yaml"
 	"github.com/santhosh-tekuri/jsonschema/v6"
-	"gopkg.in/yaml.v3"
 )
 
 // schemasDir is the committed schema tree cmd/docgen generates. The test reads
@@ -84,6 +84,93 @@ func TestExampleConfigsMatchGeneratedSchemas(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An editor validates a config against the one schema its $schema line names,
+// so nebari-config.json on its own has to reach inside the provider blocks.
+// Each case breaks one example in a way only the provider's schema knows about,
+// then validates against the top-level document alone. Before the provider
+// blocks carried a $ref to their own schema, every one of these passed.
+func TestTopLevelSchemaValidatesProviderBlocks(t *testing.T) {
+	topLevel := compileSchema(t, filepath.Join(schemasDir, "nebari-config.json"))
+
+	tests := []struct {
+		name    string
+		example string
+		mutate  func(t *testing.T, root map[string]any)
+	}{
+		{
+			name:    "typo'd cluster provider key",
+			example: "aws-config.yaml",
+			mutate: func(t *testing.T, root map[string]any) {
+				providerBlock(t, root, "cluster", "aws")["regionn"] = "us-west-2"
+			},
+		},
+		{
+			name:    "wrong type for a cluster provider field",
+			example: "aws-config.yaml",
+			mutate: func(t *testing.T, root map[string]any) {
+				providerBlock(t, root, "cluster", "aws")["node_groups"] = "general"
+			},
+		},
+		{
+			name:    "typo'd DNS provider key",
+			example: "aws-config-with-dns.yaml",
+			mutate: func(t *testing.T, root map[string]any) {
+				providerBlock(t, root, "dns", "cloudflare")["zone"] = "example.com"
+			},
+		},
+		{
+			name:    "typo'd repository provider key",
+			example: "local-config.yaml",
+			mutate: func(t *testing.T, root map[string]any) {
+				providerBlock(t, root, "repository", "local")["brnach"] = "main"
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := decodeYAMLAsJSON(t, filepath.Join("..", "..", "examples", tt.example))
+			root, ok := doc.(map[string]any)
+			if !ok {
+				t.Fatalf("example is %T, want a mapping", doc)
+			}
+
+			// The unmodified example must pass, or a failure below proves nothing.
+			if err := topLevel.Validate(doc); err != nil {
+				t.Fatalf("%s must validate before it is broken: %v", tt.example, err)
+			}
+
+			tt.mutate(t, root)
+			if err := topLevel.Validate(doc); err == nil {
+				t.Error("nebari-config.json accepted a broken provider block; " +
+					"the provider wrappers no longer $ref the provider schemas")
+			}
+		})
+	}
+}
+
+// providerBlock returns root[category][provider] as a mapping, failing the test
+// if the example does not have one.
+func providerBlock(t *testing.T, root map[string]any, category, provider string) map[string]any {
+	t.Helper()
+
+	block, ok := root[category].(map[string]any)
+	if !ok {
+		t.Fatalf("example has no %s block", category)
+	}
+	cfg, ok := block[provider].(map[string]any)
+	if !ok {
+		// A block written as `local: {}` decodes as an empty mapping; a bare
+		// `local:` decodes as nil, so normalize it rather than skipping.
+		if block[provider] != nil {
+			t.Fatalf("%s.%s is %T, want a mapping", category, provider, block[provider])
+		}
+		cfg = map[string]any{}
+		block[provider] = cfg
+	}
+	return cfg
 }
 
 // compileSchema loads one generated schema document.

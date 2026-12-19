@@ -3,6 +3,7 @@ package configschema
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -123,9 +124,18 @@ func TestGenerateIncludesGodocDescriptions(t *testing.T) {
 // An absolute PackagePaths entry walks the right files and matches no import
 // path, so every schema generates and validates while carrying no descriptions
 // at all. Nothing else signals it, so Generate refuses it.
+//
+// The path used is this package's own directory, which exists: without the
+// guard, generation succeeds and emits a schema with no descriptions - the
+// silent case the guard exists for - rather than failing on a missing path.
 func TestGenerateRejectsAbsolutePackagePaths(t *testing.T) {
-	_, err := Generate(context.Background(), reflectTypeOf(Sample{}), FormatJSON, Options{
-		PackagePaths: []string{"/tmp/pkg/configschema"},
+	self, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatalf("resolving the package directory: %v", err)
+	}
+
+	_, err = Generate(context.Background(), reflectTypeOf(Sample{}), FormatJSON, Options{
+		PackagePaths: []string{self},
 	})
 	if err == nil {
 		t.Fatal("an absolute package path must be an error, not silently description-less output")
@@ -153,34 +163,102 @@ func TestGenerateInlineMapWithoutOverrideIsUnsatisfiable(t *testing.T) {
 }
 
 func TestGenerateInlineMapsDescribesTheMap(t *testing.T) {
-	doc := generate(t, InlineHolder{}, Options{
-		InlineMaps: map[string]InlineMap{
-			"configschema.InlineHolder": {AllowedKeys: []string{"aws", "local"}, ExactlyOne: true},
+	tests := []struct {
+		name string
+		spec InlineMap
+		// wantNames is the propertyNames enum; nil means no propertyNames.
+		wantNames []any
+		// wantOne says whether min/maxProperties are pinned to 1.
+		wantOne bool
+		// wantRefs maps each key given its own property to that property's
+		// $ref; nil means the definition has no properties.
+		wantRefs map[string]string
+	}{
+		{
+			name:      "allowed keys, exactly one",
+			spec:      InlineMap{AllowedKeys: []string{"aws", "local"}, ExactlyOne: true},
+			wantNames: []any{"aws", "local"},
+			wantOne:   true,
 		},
-	})
+		{
+			name:    "no allowed keys permits any key",
+			spec:    InlineMap{ExactlyOne: true},
+			wantOne: true,
+		},
+		{
+			name:      "without ExactlyOne any number of keys may appear",
+			spec:      InlineMap{AllowedKeys: []string{"aws"}},
+			wantNames: []any{"aws"},
+		},
+		{
+			name: "value refs point each key at its own schema",
+			spec: InlineMap{
+				AllowedKeys: []string{"aws", "local"},
+				ExactlyOne:  true,
+				ValueRefs:   map[string]string{"local": "providers/local.json", "aws": "providers/aws.json"},
+			},
+			wantNames: []any{"aws", "local"},
+			wantOne:   true,
+			wantRefs:  map[string]string{"aws": "providers/aws.json", "local": "providers/local.json"},
+		},
+	}
 
-	defs := doc["$defs"].(map[string]any)
-	def := defs["configschema.InlineHolder"].(map[string]any)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := generate(t, InlineHolder{}, Options{
+				InlineMaps: map[string]InlineMap{"configschema.InlineHolder": tt.spec},
+			})
+			def := doc["$defs"].(map[string]any)["configschema.InlineHolder"].(map[string]any)
 
-	if _, ok := def["properties"]; ok {
-		t.Errorf("the empty reflected property set should be dropped, got %v", def["properties"])
-	}
-	if ap, ok := def["additionalProperties"].(map[string]any); !ok || ap["type"] != "object" {
-		t.Errorf("additionalProperties = %v, want a schema of type object", def["additionalProperties"])
-	}
-	if def["minProperties"] != float64(1) || def["maxProperties"] != float64(1) {
-		t.Errorf("ExactlyOne should pin min/max to 1, got min=%v max=%v",
-			def["minProperties"], def["maxProperties"])
-	}
+			if ap, ok := def["additionalProperties"].(map[string]any); !ok || ap["type"] != "object" {
+				t.Errorf("additionalProperties = %v, want a schema of type object", def["additionalProperties"])
+			}
 
-	names, ok := def["propertyNames"].(map[string]any)
-	if !ok {
-		t.Fatalf("no propertyNames: %v", def)
+			// The reflected property set is empty; it must be dropped rather
+			// than marshal as {} ("this object has no fields"), and only
+			// reappear to carry ValueRefs.
+			props, hasProps := def["properties"].(map[string]any)
+			if tt.wantRefs == nil && hasProps {
+				t.Errorf("properties = %v, want none", def["properties"])
+			}
+			if tt.wantRefs != nil {
+				if got := keysOf(props); !reflect.DeepEqual(got, keysOf(toAny(tt.wantRefs))) {
+					t.Errorf("properties = %v, want %v", got, keysOf(toAny(tt.wantRefs)))
+				}
+				for k, want := range tt.wantRefs {
+					if p, _ := props[k].(map[string]any); p["$ref"] != want {
+						t.Errorf("properties.%s = %v, want $ref %s", k, props[k], want)
+					}
+				}
+			}
+
+			var gotNames []any
+			if names, ok := def["propertyNames"].(map[string]any); ok {
+				gotNames, _ = names["enum"].([]any)
+			}
+			if !reflect.DeepEqual(gotNames, tt.wantNames) {
+				t.Errorf("propertyNames enum = %v, want %v", gotNames, tt.wantNames)
+			}
+
+			minP, hasMin := def["minProperties"]
+			maxP, hasMax := def["maxProperties"]
+			if tt.wantOne && (minP != float64(1) || maxP != float64(1)) {
+				t.Errorf("ExactlyOne should pin min/max to 1, got min=%v max=%v", minP, maxP)
+			}
+			if !tt.wantOne && (hasMin || hasMax) {
+				t.Errorf("without ExactlyOne there must be no count bounds, got min=%v max=%v", minP, maxP)
+			}
+		})
 	}
-	enum, _ := names["enum"].([]any)
-	if len(enum) != 2 || enum[0] != "aws" || enum[1] != "local" {
-		t.Errorf("propertyNames enum = %v, want [aws local]", enum)
+}
+
+// toAny widens a map's value type so keysOf can list its keys.
+func toAny(m map[string]string) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
 	}
+	return out
 }
 
 // A name that matches no definition is ignored: the type may not be reachable
@@ -195,11 +273,21 @@ func TestGenerateInlineMapsIgnoresUnknownNames(t *testing.T) {
 }
 
 func TestFormatString(t *testing.T) {
-	if got := FormatJSON.String(); got != "json" {
-		t.Errorf("FormatJSON.String() = %q, want json", got)
+	tests := []struct {
+		name   string
+		format Format
+		want   string
+	}{
+		{"json", FormatJSON, "json"},
+		{"unknown value", Format(99), "unknown"},
 	}
-	if got := Format(99).String(); got != "unknown" {
-		t.Errorf("Format(99).String() = %q, want unknown", got)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.format.String(); got != tt.want {
+				t.Errorf("Format(%d).String() = %q, want %q", tt.format, got, tt.want)
+			}
+		})
 	}
 }
 

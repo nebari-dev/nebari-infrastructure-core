@@ -49,6 +49,14 @@ holds that property: every file under `examples/` is validated against
 a schema that drifts from what NIC accepts fails in CI rather than in someone's
 editor.
 
+`nebari-config.json` is enough on its own. Each provider block under `cluster`,
+`dns` and `repository` carries a `$ref` to that provider's schema, relative to
+`nebari-config.json` (`providers/aws.json`, `providers/repository-local.json`),
+so an editor given only the top-level document in a `$schema` line still
+catches a typo'd key inside `cluster.aws`. Serve or copy `providers/` alongside
+it. `pkg/nic.TestTopLevelSchemaValidatesProviderBlocks` breaks one provider
+block per category and checks the top-level document rejects it.
+
 Two things to know about the strictness:
 
 - **Objects are closed** (`additionalProperties: false`). That is stricter than

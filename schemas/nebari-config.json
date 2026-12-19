@@ -180,6 +180,26 @@
       "description": "CertificateConfig holds TLS certificate configuration"
     },
     "config.ClusterConfig": {
+      "properties": {
+        "aws": {
+          "$ref": "providers/aws.json"
+        },
+        "azure": {
+          "$ref": "providers/azure.json"
+        },
+        "existing": {
+          "$ref": "providers/existing.json"
+        },
+        "gcp": {
+          "$ref": "providers/gcp.json"
+        },
+        "hetzner": {
+          "$ref": "providers/hetzner.json"
+        },
+        "local": {
+          "$ref": "providers/local.json"
+        }
+      },
       "additionalProperties": {
         "type": "object"
       },
@@ -199,6 +219,11 @@
       "description": "ClusterConfig holds typed cloud provider configuration."
     },
     "config.DNSConfig": {
+      "properties": {
+        "cloudflare": {
+          "$ref": "providers/cloudflare.json"
+        }
+      },
       "additionalProperties": {
         "type": "object"
       },
@@ -294,6 +319,14 @@
       "description": "NebariConfig represents the parsed nebari-config.yaml structure"
     },
     "config.RepositoryConfig": {
+      "properties": {
+        "existing": {
+          "$ref": "providers/repository-existing.json"
+        },
+        "local": {
+          "$ref": "providers/repository-local.json"
+        }
+      },
       "additionalProperties": {
         "type": "object"
       },

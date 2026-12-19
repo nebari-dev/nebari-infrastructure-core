@@ -62,7 +62,12 @@ func generateSchemas(ctx context.Context, rootDir, outDir, providersFlag, versio
 	}
 	defer restore()
 
-	return generateSchemasInRoot(ctx, outDir, providersFlag, version)
+	client, err := nic.NewClient(ctx)
+	if err != nil {
+		return fmt.Errorf("build nic client: %w", err)
+	}
+
+	return generateSchemasInRoot(ctx, outDir, providersFlag, version, client.RegisteredConfigTypes(ctx))
 }
 
 // pushDir changes the working directory to dir and returns a function that
@@ -82,7 +87,11 @@ func pushDir(dir string) (func(), error) {
 	}, nil
 }
 
-func generateSchemasInRoot(ctx context.Context, outDir, providersFlag, version string) error {
+// generateSchemasInRoot does the work of generateSchemas once the working
+// directory is the module root. types is the registry's view of the provider
+// config types; it is a parameter so tests can hand in a provider set the
+// shipped registry does not have, such as one whose names collide.
+func generateSchemasInRoot(ctx context.Context, outDir, providersFlag, version string, types *nic.ConfigTypes) error {
 	const pkgRoot = "pkg"
 
 	if err := os.MkdirAll(filepath.Join(outDir, "providers"), 0o750); err != nil {
@@ -95,12 +104,6 @@ func generateSchemasInRoot(ctx context.Context, outDir, providersFlag, version s
 	// they were not: a syntax error under any testdata/ still failed the run,
 	// attributed to the package that "skipped" it.
 	pkgPaths := []string{pkgRoot}
-
-	client, err := nic.NewClient(ctx)
-	if err != nil {
-		return fmt.Errorf("build nic client: %w", err)
-	}
-	types := client.RegisteredConfigTypes(ctx)
 
 	filter := parseFilter(providersFlag)
 	emitTopLevel := len(filter) == 0
@@ -311,12 +314,23 @@ func categoryTable(types *nic.ConfigTypes) []category {
 // (pkg/config's "no provider is configured" / "only one ... at a time" errors),
 // so that is what the schema says here, with the names taken from the registry
 // rather than a list maintained alongside it.
+//
+// Each provider key also $refs that provider's own schema, relative to
+// nebari-config.json, so validating a whole config against the top-level
+// document alone checks the provider blocks too. An editor only ever gets that
+// one document - the one named in the file's $schema line - so without the refs
+// a typo'd key inside cluster.aws would pass unremarked.
 func inlineMaps(categories []category, names map[string][]string) map[string]configschema.InlineMap {
 	out := make(map[string]configschema.InlineMap, len(categories))
 	for _, c := range categories {
+		refs := make(map[string]string, len(names[c.group]))
+		for _, name := range names[c.group] {
+			refs[name] = "providers/" + schemaFileName(c.group, name)
+		}
 		out[c.defName] = configschema.InlineMap{
 			AllowedKeys: names[c.group],
 			ExactlyOne:  true,
+			ValueRefs:   refs,
 		}
 	}
 	return out

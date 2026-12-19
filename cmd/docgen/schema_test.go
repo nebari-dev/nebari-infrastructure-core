@@ -221,52 +221,79 @@ func TestParseFilter(t *testing.T) {
 }
 
 func TestAccepts(t *testing.T) {
-	if !accepts(nil, "cluster", "anything") {
-		t.Error("a nil filter must accept every provider")
-	}
-	if accepts(map[string]struct{}{"aws": {}}, "cluster", "hetzner") {
-		t.Error("a filter must reject providers it doesn't list")
-	}
-
 	// A bare name cannot distinguish cluster/local from repository/local, so
 	// it selects both; qualifying it selects exactly one.
-	bare := map[string]struct{}{"local": {}}
-	if !accepts(bare, "cluster", "local") || !accepts(bare, "repository", "local") {
-		t.Error("a bare name must select the provider in every category that has it")
+	tests := []struct {
+		name        string
+		filter      map[string]struct{}
+		group, prov string
+		want        bool
+	}{
+		{"nil filter accepts every provider", nil, "cluster", "anything", true},
+		{"unlisted provider is rejected", map[string]struct{}{"aws": {}}, "cluster", "hetzner", false},
+		{"listed provider is accepted", map[string]struct{}{"aws": {}}, "cluster", "aws", true},
+		{"bare name selects the cluster provider", map[string]struct{}{"local": {}}, "cluster", "local", true},
+		{"bare name selects the repository provider", map[string]struct{}{"local": {}}, "repository", "local", true},
+		{"qualified name selects its own category", map[string]struct{}{"repository/local": {}}, "repository", "local", true},
+		{"qualified name does not select another category", map[string]struct{}{"repository/local": {}}, "cluster", "local", false},
 	}
-	qualified := map[string]struct{}{"repository/local": {}}
-	if accepts(qualified, "cluster", "local") {
-		t.Error("a category-qualified filter must not select the other category")
-	}
-	if !accepts(qualified, "repository", "local") {
-		t.Error("a category-qualified filter must select its own category")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := accepts(tt.filter, tt.group, tt.prov); got != tt.want {
+				t.Errorf("accepts(%v, %q, %q) = %v, want %v", tt.filter, tt.group, tt.prov, got, tt.want)
+			}
+		})
 	}
 }
 
 // A typo'd -schema-providers used to write nothing, exit 0, and print the full
 // provider list as though it had regenerated it.
-func TestCheckFilterMatchesRejectsUnknownNames(t *testing.T) {
+func TestCheckFilterMatches(t *testing.T) {
 	names := map[string][]string{
 		"cluster":    {"aws", "local"},
 		"repository": {"local"},
 	}
 
-	if err := checkFilterMatches(map[string]struct{}{"aws": {}}, names); err != nil {
-		t.Errorf("a known bare name must be accepted: %v", err)
-	}
-	if err := checkFilterMatches(map[string]struct{}{"repository/local": {}}, names); err != nil {
-		t.Errorf("a known qualified name must be accepted: %v", err)
-	}
-	if err := checkFilterMatches(nil, names); err != nil {
-		t.Errorf("an empty filter means all providers: %v", err)
+	tests := []struct {
+		name   string
+		filter map[string]struct{}
+		// wantErr lists substrings the error must contain; nil means no error.
+		wantErr []string
+	}{
+		{name: "empty filter means all providers", filter: nil},
+		{name: "known bare name", filter: map[string]struct{}{"aws": {}}},
+		{name: "known qualified name", filter: map[string]struct{}{"repository/local": {}}},
+		{
+			name:    "unknown name names the offender and the known providers",
+			filter:  map[string]struct{}{"bogusname": {}},
+			wantErr: []string{"bogusname", "cluster/aws", "repository/local"},
+		},
+		{
+			name:    "a qualified name in the wrong category is unknown",
+			filter:  map[string]struct{}{"repository/aws": {}},
+			wantErr: []string{"repository/aws"},
+		},
 	}
 
-	err := checkFilterMatches(map[string]struct{}{"bogusname": {}}, names)
-	if err == nil {
-		t.Fatal("an unmatched filter entry must be an error, not a silent no-op")
-	}
-	if !strings.Contains(err.Error(), "bogusname") || !strings.Contains(err.Error(), "cluster/aws") {
-		t.Errorf("the error should name the offender and the known providers, got: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkFilterMatches(tt.filter, names)
+			if tt.wantErr == nil {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("an unmatched filter entry must be an error, not a silent no-op")
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+		})
 	}
 }
 
@@ -294,6 +321,98 @@ func TestCheckSchemaNameCollisions(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "aws.json") {
 		t.Errorf("the error should name the contested file, got: %v", err)
+	}
+}
+
+// The checker above is only useful if generation calls it. Drive a collision
+// through the generator itself, with a provider set the shipped registry does
+// not have, and check it fails before writing anything.
+func TestGenerateSchemasRejectsNameCollisions(t *testing.T) {
+	outDir := t.TempDir()
+	clash := &nic.ConfigTypes{
+		Cluster: map[string]reflect.Type{"aws": reflect.TypeFor[struct{}]()},
+		DNS:     map[string]reflect.Type{"aws": reflect.TypeFor[struct{}]()},
+	}
+
+	err := generateSchemasInRoot(context.Background(), outDir, "", "", clash)
+	if err == nil {
+		t.Fatal("generation must fail when a cluster and a DNS provider share a name")
+	}
+	if !strings.Contains(err.Error(), "aws.json") {
+		t.Errorf("the error should name the contested file, got: %v", err)
+	}
+
+	entries, readErr := os.ReadDir(filepath.Join(outDir, "providers"))
+	if readErr != nil {
+		t.Fatalf("reading providers dir: %v", readErr)
+	}
+	if len(entries) != 0 {
+		t.Errorf("a colliding run wrote %d provider schemas; it must write none", len(entries))
+	}
+}
+
+// TestExampleConfigsMatchGeneratedSchemas only feeds valid configs to the
+// committed files, so a generator that stopped constraining the provider
+// wrappers would pass it. Assert the wrappers in a fresh nebari-config.json say
+// what the validator enforces: exactly one provider, named from the registry,
+// whose block is checked against that provider's own schema.
+func TestGenerateSchemasDescribesProviderWrappers(t *testing.T) {
+	ctx := context.Background()
+	outDir := t.TempDir()
+
+	if err := generateSchemas(ctx, "../..", outDir, "", ""); err != nil {
+		t.Fatalf("generateSchemas: %v", err)
+	}
+	defs, ok := readSchema(t, filepath.Join(outDir, "nebari-config.json"))["$defs"].(map[string]any)
+	if !ok {
+		t.Fatal("nebari-config.json has no $defs")
+	}
+
+	client, err := nic.NewClient(ctx)
+	if err != nil {
+		t.Fatalf("nic.NewClient: %v", err)
+	}
+
+	for _, c := range categoryTable(client.RegisteredConfigTypes(ctx)) {
+		t.Run(c.group, func(t *testing.T) {
+			def, ok := defs[c.defName].(map[string]any)
+			if !ok {
+				t.Fatalf("$defs has no %s", c.defName)
+			}
+
+			if def["minProperties"] != float64(1) || def["maxProperties"] != float64(1) {
+				t.Errorf("%s must hold exactly one provider, got minProperties=%v maxProperties=%v",
+					c.defName, def["minProperties"], def["maxProperties"])
+			}
+
+			want := sortedKeys(c.types)
+			var enum []string
+			if names, ok := def["propertyNames"].(map[string]any); ok {
+				for _, n := range names["enum"].([]any) {
+					enum = append(enum, n.(string))
+				}
+			}
+			if !slices.Equal(enum, want) {
+				t.Errorf("%s propertyNames.enum = %v, want the registered %s providers %v",
+					c.defName, enum, c.group, want)
+			}
+
+			props, _ := def["properties"].(map[string]any)
+			if got := slices.Sorted(maps.Keys(props)); !slices.Equal(got, want) {
+				t.Errorf("%s properties = %v, want one per registered provider %v", c.defName, got, want)
+			}
+			for _, name := range want {
+				prop, _ := props[name].(map[string]any)
+				wantRef := "providers/" + schemaFileName(c.group, name)
+				if prop["$ref"] != wantRef {
+					t.Errorf("%s.%s $ref = %v, want %s", c.defName, name, prop["$ref"], wantRef)
+					continue
+				}
+				if _, err := os.Stat(filepath.Join(outDir, wantRef)); err != nil {
+					t.Errorf("%s.%s refers to %s, which was not generated: %v", c.defName, name, wantRef, err)
+				}
+			}
+		})
 	}
 }
 
