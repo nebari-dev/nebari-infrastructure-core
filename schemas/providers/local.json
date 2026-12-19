@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/local.Config",
+  "$defs": {
+    "local.Config": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/local.KindConfig"
+        },
+        "node_selectors": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "https_port": {
+          "type": "integer",
+          "description": "HTTPSPort is the host port the gateway's HTTPS listener is published on\n(default 443). Override it when 443 is taken on the host or when running\nseveral local clusters side by side. Takes effect on cluster creation\nonly. kind port mappings cannot be changed on an existing cluster."
+        },
+        "http_port": {
+          "type": "integer",
+          "description": "HTTPPort is the host port the gateway's HTTP listener (the HTTPS\nredirect) is published on (default 80). Override it under the same\ncircumstances as HTTPSPort, including rootless container runtimes that\ncannot bind ports below 1024. Takes effect on cluster creation only."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Config represents local provider configuration"
+    },
+    "local.KindConfig": {
+      "properties": {
+        "node_image": {
+          "type": "string",
+          "description": "NodeImage is the kindest/node image to use (e.g. \"kindest/node:v1.32.2\").\nEmpty means the default image of the bundled kind version."
+        },
+        "extra_mounts": {
+          "items": {
+            "$ref": "#/$defs/local.KindMount"
+          },
+          "type": "array",
+          "description": "ExtraMounts are additional host directories mounted into every cluster node\ncontainer. NIC mounts its auto-created local GitOps repository\nautomatically; an explicit file:// repository needs a matching entry here.\nOther custom mounts are user-managed, and NIC does not recursively\nnormalize their permissions."
+        },
+        "node_groups": {
+          "additionalProperties": {
+            "$ref": "#/$defs/local.KindNodeGroup"
+          },
+          "type": "object",
+          "description": "NodeGroups are the cluster's worker nodes, keyed by group name. NIC\nalways creates exactly one control-plane node, which is not\nconfigurable here: node_groups defines workers only. With no node\ngroups, the control plane is the only node and runs everything. With\nany, kind keeps the control plane tainted, so workloads run on the\ngroups' nodes and only system pods stay on the control plane. The\ncontrol plane uses node_image and the shared extra_mounts, publishes\nthe gateway host ports, and never takes a group's labels or mounts.\nTakes effect on cluster creation only."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "KindConfig holds optional config for the deployed kind cluster."
+    },
+    "local.KindMount": {
+      "properties": {
+        "host_path": {
+          "type": "string"
+        },
+        "container_path": {
+          "type": "string"
+        },
+        "read_only": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "host_path",
+        "container_path"
+      ],
+      "description": "KindMount mounts a host directory into every kind node container."
+    },
+    "local.KindNodeGroup": {
+      "properties": {
+        "count": {
+          "type": "integer",
+          "description": "Count is the number of worker nodes in the group (at least 1)."
+        },
+        "image": {
+          "type": "string",
+          "description": "Image overrides node_image for this group's nodes (e.g.\n\"kindest/node:v1.32.2\"). Empty means node_image, or kind's default\nimage when that is unset too. kind allows nodes of different\nKubernetes versions, within the usual version skew limits."
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Labels are added to every node in the group. Keys in the kubernetes.io\nand k8s.io namespaces are rejected unless the kubelet may set them\nitself (node.kubernetes.io/ and kubelet.kubernetes.io/ prefixes, for\nexample), since the kubelet refuses to start with any other."
+        },
+        "extra_mounts": {
+          "items": {
+            "$ref": "#/$defs/local.KindMount"
+          },
+          "type": "array",
+          "description": "ExtraMounts are mounted into this group's nodes only, in addition to\nthe shared extra_mounts and NIC's GitOps mount."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "count"
+      ],
+      "description": "KindNodeGroup is a set of identical kind worker nodes."
+    }
+  },
+  "title": "local cluster provider configuration"
+}

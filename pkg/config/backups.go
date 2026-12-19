@@ -39,8 +39,8 @@ type S3BackupTarget struct {
 	RetainOnDestroy    *bool      `yaml:"retain_on_destroy,omitempty"`
 	Endpoint           string     `yaml:"endpoint,omitempty"`
 	VirtualHostedStyle bool       `yaml:"virtual_hosted_style,omitempty"`
-	AccessKeyIDEnv     string     `yaml:"access_key_id_env"`
-	SecretAccessKeyEnv string     `yaml:"secret_access_key_env"`
+	AccessKeyIDEnv     string     `yaml:"access_key_id_env,omitempty"`
+	SecretAccessKeyEnv string     `yaml:"secret_access_key_env,omitempty"`
 	CACert             *CACertRef `yaml:"ca_cert,omitempty"`
 }
 

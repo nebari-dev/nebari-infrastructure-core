@@ -57,8 +57,8 @@ S3BackupTarget configures an AWS-native or S3-compatible backup target.
 | RetainOnDestroy | `retain_on_destroy` | `*bool` | No |  |
 | Endpoint | `endpoint` | string | No |  |
 | VirtualHostedStyle | `virtual_hosted_style` | bool | No |  |
-| AccessKeyIDEnv | `access_key_id_env` | string | Yes |  |
-| SecretAccessKeyEnv | `secret_access_key_env` | string | Yes |  |
+| AccessKeyIDEnv | `access_key_id_env` | string | No |  |
+| SecretAccessKeyEnv | `secret_access_key_env` | string | No |  |
 | CACert | `ca_cert` | `*CACertRef` | No |  |
 
 ---

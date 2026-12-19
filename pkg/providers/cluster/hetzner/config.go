@@ -62,7 +62,7 @@ func (c *Config) LonghornEnabled() bool {
 // must have Master set to true to serve as the k3s control plane.
 type NodeGroup struct {
 	InstanceType string `yaml:"instance_type"`
-	Count        int    `yaml:"count"`
+	Count        int    `yaml:"count,omitempty"`
 
 	// Master marks this node group as the k3s control plane. Exactly one
 	// node group must have this set to true. Master nodes run etcd and the
@@ -80,7 +80,7 @@ type NodeGroup struct {
 // Autoscaling configures automatic node pool scaling.
 type Autoscaling struct {
 	Enabled      bool `yaml:"enabled"`
-	MinInstances int  `yaml:"min_instances"`
+	MinInstances int  `yaml:"min_instances,omitempty"`
 	MaxInstances int  `yaml:"max_instances"`
 }
 
