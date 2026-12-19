@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-06-03) · Amended (2026-07-15) — config-reference generation pipeline resolved; see [Update](#update-2026-07-config-reference-pipeline-resolved-434) · Accepted (2026-09-28) · Amended (2026-10-19) — the deferred distribution decision is recorded in [ADR-0020](0020-nic-distribution-and-packaging.md).
+Proposed (2026-06-03) · Amended (2026-07-15) — config-reference generation pipeline resolved; see [Update](#update-2026-07-config-reference-pipeline-resolved-434) · Accepted (2026-09-28) · Amended (2026-10-19) — the deferred distribution decision is recorded in [ADR-0020](0020-nic-distribution-and-packaging.md) · Amended (2026-12-18) — the JSON Schema shipped as a docgen emitter; see [Update](#update-json-schema-shipped-as-a-docgen-emitter).
 
 The discussion this ADR was opened for did not happen as a discussion. It was settled by [#552](https://github.com/nebari-dev/nebari-infrastructure-core/issues/552) shipping its outcomes instead: the starter workspaces ([#560](https://github.com/nebari-dev/nebari-infrastructure-core/issues/560)) and placeholder rejection ([#561](https://github.com/nebari-dev/nebari-infrastructure-core/issues/561)) now cover the onboarding need that Options 1 and 2 were reaching for. The outcome was recorded and accepted in [#653](https://github.com/nebari-dev/nebari-infrastructure-core/pull/653).
 
