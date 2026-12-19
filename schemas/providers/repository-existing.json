@@ -5,7 +5,7 @@
     "existing.AuthConfig": {
       "properties": {
         "token": {
-          "$ref": "#/$defs/existing.EnvRef",
+          "$ref": "#/$defs/existing.TokenRef",
           "description": "Token authenticates over HTTPS with a token read from Token.Env."
         },
         "ssh": {
@@ -64,6 +64,22 @@
         "env"
       ],
       "description": "EnvRef names the environment variable a secret is read from."
+    },
+    "existing.TokenRef": {
+      "properties": {
+        "env": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "env"
+      ],
+      "description": "TokenRef names the environment variable a token is read from, and the HTTPS username sent with it."
     }
   },
   "title": "existing repository provider configuration"

@@ -45,7 +45,8 @@
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": "array",
+          "description": "AZs for the nodes, subnets, NAT gateways and VPC endpoints when NIC creates the VPC.\nOne AZ works: NIC adds a control-plane-only subnet in a second AZ. Grow by adding\nthat AZ last in the list. It's the control_plane_availability_zone output at the\nend of a deploy. Unset: the region's first three AZs. Reordering the list replaces\nthe subnets. Ignored with an existing VPC."
         },
         "vpc_cidr_block": {
           "type": "string"
@@ -58,6 +59,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "existing_control_plane_subnet_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Control plane subnets with an existing VPC. Their AZs can't change after the\ncluster is created. Unset: existing_private_subnet_ids. To run the nodes in one\nAZ, add a subnet in a second AZ."
         },
         "existing_security_group_id": {
           "type": "string"
@@ -73,6 +81,13 @@
         },
         "eks_kms_arn": {
           "type": "string"
+        },
+        "ebs_kms_key_arns": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "KMS key ARNs (not aliases) the EBS CSI driver may use; key policies must\ndelegate to IAM. NIC adds the default EBS key when the deployer has\nec2:GetEbsDefaultKmsKeyId and kms:DescribeKey."
         },
         "enabled_log_types": {
           "items": {
@@ -104,6 +119,9 @@
         "efs": {
           "$ref": "#/$defs/aws.EFSConfig"
         },
+        "ebs": {
+          "$ref": "#/$defs/aws.EBSConfig"
+        },
         "longhorn": {
           "$ref": "#/$defs/longhorn.Config"
         },
@@ -132,6 +150,33 @@
         "region",
         "node_groups"
       ]
+    },
+    "aws.EBSConfig": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "default: gp3; gp2, gp3, io1, io2, st1 or sc1"
+        },
+        "iops": {
+          "type": "integer",
+          "description": "gp3, io1 and io2 only; required for io1 and io2"
+        },
+        "throughput": {
+          "type": "integer",
+          "description": "MiB/s, gp3 only"
+        },
+        "kms_key_arn": {
+          "type": "string",
+          "description": "default: the account's default EBS key"
+        },
+        "storage_class_name": {
+          "type": "string",
+          "description": "default: the volume type"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "EBSConfig configures the EBS StorageClass NIC creates on every cluster."
     },
     "aws.EFSConfig": {
       "properties": {
@@ -198,6 +243,17 @@
             "$ref": "#/$defs/aws.Taint"
           },
           "type": "array"
+        },
+        "ami_release_version": {
+          "type": "string",
+          "description": "AMI release to pin, e.g. 1.34.11-20260923; must match kubernetes_version. \"latest\" follows each new release. Unset: a deploy that changes nothing keeps the group on its current release."
+        },
+        "availability_zones": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "AZs to restrict the group to. Each must be an AZ the cluster has a private subnet in (with a created VPC: from availability_zones, or the region's first three when unset). Changing it replaces the group. Unset: the group spans every AZ."
         }
       },
       "additionalProperties": false,
@@ -238,6 +294,10 @@
         },
         "replica_count": {
           "type": "integer"
+        },
+        "default_class": {
+          "type": "boolean",
+          "description": "DefaultClass makes the longhorn StorageClass the cluster default and\nremoves the default from every other class on each install. Defaults to\ntrue. Set false while moving volumes off Longhorn so a deploy doesn't\ntake the default back from the class you switched to. On AWS it also\nmakes NIC's own workloads use the EBS class. If no other class is the\ndefault, PVCs that don't name a class stay Pending, so only set it once\nanother class is the default."
         },
         "dedicated_nodes": {
           "type": "boolean",
