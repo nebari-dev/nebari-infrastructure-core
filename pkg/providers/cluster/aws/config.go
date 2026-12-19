@@ -184,7 +184,7 @@ type NodeGroup struct {
 
 type Taint struct {
 	Key    string `yaml:"key" json:"key"`
-	Value  string `yaml:"value" json:"value"`
+	Value  string `yaml:"value,omitempty" json:"value"`
 	Effect string `yaml:"effect" json:"effect" jsonschema:"enum=NO_SCHEDULE,enum=NO_EXECUTE,enum=PREFER_NO_SCHEDULE"`
 }
 

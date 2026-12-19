@@ -18,7 +18,6 @@
       "type": "object",
       "required": [
         "enabled",
-        "min_instances",
         "max_instances"
       ],
       "description": "Autoscaling configures automatic node pool scaling."
@@ -107,8 +106,7 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "instance_type",
-        "count"
+        "instance_type"
       ],
       "description": "NodeGroup defines a pool of Hetzner Cloud instances."
     },

@@ -92,7 +92,7 @@ Configuration options specific to Amazon Web Services (EKS).
 | Field | YAML Key | Type | Required | Description |
 |-------|----------|------|----------|-------------|
 | Key | `key` | string | Yes |  |
-| Value | `value` | string | Yes |  |
+| Value | `value` | string | No |  |
 | Effect | `effect` | string | Yes | One of: `NO_SCHEDULE`, `NO_EXECUTE`, `PREFER_NO_SCHEDULE`. |
 
 ---

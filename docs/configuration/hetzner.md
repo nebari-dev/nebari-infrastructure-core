@@ -40,7 +40,7 @@ must have Master set to true to serve as the k3s control plane.
 | Field | YAML Key | Type | Required | Description |
 |-------|----------|------|----------|-------------|
 | InstanceType | `instance_type` | string | Yes |  |
-| Count | `count` | int | Yes |  |
+| Count | `count` | int | No |  |
 | Master | `master` | bool | No | Master marks this node group as the k3s control plane. Exactly one node group must have this set to true. Master nodes run etcd and the Kubernetes API server. Whether they also run application work... |
 | Location | `location` | string | No | Location overrides the top-level location for this node group. Only valid for worker (non-master) node groups. |
 | Autoscaling | `autoscaling` | `*Autoscaling` | No |  |
@@ -54,7 +54,7 @@ Autoscaling configures automatic node pool scaling.
 | Field | YAML Key | Type | Required | Description |
 |-------|----------|------|----------|-------------|
 | Enabled | `enabled` | bool | Yes |  |
-| MinInstances | `min_instances` | int | Yes |  |
+| MinInstances | `min_instances` | int | No |  |
 | MaxInstances | `max_instances` | int | Yes |  |
 
 ---

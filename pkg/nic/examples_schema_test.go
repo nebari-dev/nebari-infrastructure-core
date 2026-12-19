@@ -2,6 +2,7 @@ package nic
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/goccy/go-yaml"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/nebari-dev/nebari-infrastructure-core/pkg/config"
 )
 
 // schemasDir is the committed schema tree cmd/docgen generates. The test reads
@@ -33,12 +36,19 @@ var schemasDir = filepath.Join("..", "..", "schemas")
 // that is too loose, in the sense that a real config growing a key the schema
 // closes out will fail as soon as an example uses it.
 func TestExampleConfigsMatchGeneratedSchemas(t *testing.T) {
-	paths, err := filepath.Glob(filepath.Join("..", "..", "examples", "*.yaml"))
-	if err != nil {
-		t.Fatalf("globbing examples: %v", err)
-	}
-	if len(paths) == 0 {
-		t.Fatal("no examples found; the glob or the layout changed")
+	// The same corpus TestExampleConfigsValidate holds to `nic validate`: the
+	// documented examples, and the configs the deployment tests deploy.
+	var paths []string
+	for _, dir := range [][]string{{"examples"}, {".github", "fixtures", "deploy"}} {
+		pattern := filepath.Join(append([]string{"..", ".."}, append(dir, "*.yaml")...)...)
+		matched, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatalf("globbing %s: %v", pattern, err)
+		}
+		if len(matched) == 0 {
+			t.Fatalf("no configs match %s; the glob or the layout changed", pattern)
+		}
+		paths = append(paths, matched...)
 	}
 
 	topLevel := compileSchema(t, filepath.Join(schemasDir, "nebari-config.json"))
@@ -53,7 +63,9 @@ func TestExampleConfigsMatchGeneratedSchemas(t *testing.T) {
 	}
 
 	for _, path := range paths {
-		t.Run(filepath.Base(path), func(t *testing.T) {
+		// examples/ and the deploy fixtures share basenames.
+		name := filepath.Join(filepath.Base(filepath.Dir(path)), filepath.Base(path))
+		t.Run(name, func(t *testing.T) {
 			doc := decodeYAMLAsJSON(t, path)
 
 			if err := topLevel.Validate(doc); err != nil {
@@ -81,6 +93,100 @@ func TestExampleConfigsMatchGeneratedSchemas(t *testing.T) {
 							category, provider, filepath.Base(file), err)
 					}
 				}
+			}
+		})
+	}
+}
+
+// Required-ness in the schema is inferred from a yaml tag without ,omitempty,
+// so a field NIC defaults or lets a user leave out, tagged without it, makes
+// the schema reject a config the binary accepts. The examples only cover the
+// fields they happen to use. Each case here leaves out a field that `nic
+// validate` explicitly allows to be absent, checks NIC accepts the result, and
+// then requires the schema to accept it too.
+func TestSchemaAcceptsOptionalFieldsNICAccepts(t *testing.T) {
+	ctx := context.Background()
+	client, err := NewClient(ctx)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	topLevel := compileSchema(t, filepath.Join(schemasDir, "nebari-config.json"))
+
+	tests := []struct {
+		name    string
+		example string
+		mutate  func(t *testing.T, root map[string]any)
+	}{
+		{
+			// Keyless IAM-role auth: a native AWS S3 target needs no static keys.
+			name:    "S3 backup target without static keys on aws",
+			example: "aws-config.yaml",
+			mutate: func(t *testing.T, root map[string]any) {
+				aws := providerBlock(t, root, "cluster", "aws")
+				aws["longhorn"] = map[string]any{"enabled": true}
+				root["backups"] = map[string]any{"longhorn": map[string]any{
+					"enabled": true,
+					"s3":      map[string]any{"bucket": "nebari-backups", "region": "us-west-2"},
+					"schedules": map[string]any{
+						"snapshot": map[string]any{"cron": "0 * * * *", "retain": 24, "concurrency": 2},
+						"backup":   map[string]any{"cron": "0 3 * * *", "retain": 7, "concurrency": 2},
+					},
+				}}
+			},
+		},
+		{
+			// count may be left out of an autoscaled group, and min_instances
+			// defaults to zero.
+			name:    "autoscaled hetzner node group without count or min_instances",
+			example: "hetzner-config.yaml",
+			mutate: func(t *testing.T, root map[string]any) {
+				groups, _ := providerBlock(t, root, "cluster", "hetzner")["node_groups"].(map[string]any)
+				groups["workers"] = map[string]any{
+					"instance_type": "cpx31",
+					"autoscaling":   map[string]any{"enabled": true, "max_instances": 3},
+				}
+			},
+		},
+		{
+			// A Kubernetes taint's value may be empty; only the key is checked.
+			name:    "aws taint without a value",
+			example: "aws-config.yaml",
+			mutate: func(t *testing.T, root map[string]any) {
+				groups, _ := providerBlock(t, root, "cluster", "aws")["node_groups"].(map[string]any)
+				user, _ := groups["user"].(map[string]any)
+				user["taints"] = []any{map[string]any{"key": "dedicated", "effect": "NO_SCHEDULE"}}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := decodeYAMLAsJSON(t, filepath.Join("..", "..", "examples", tt.example))
+			root, ok := doc.(map[string]any)
+			if !ok {
+				t.Fatalf("example is %T, want a mapping", doc)
+			}
+			tt.mutate(t, root)
+
+			// NIC must accept the config, or the case is testing nothing.
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			raw, err := yaml.Marshal(root)
+			if err != nil {
+				t.Fatalf("marshalling the modified example: %v", err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatalf("writing %s: %v", path, err)
+			}
+			cfg, err := config.ParseConfig(ctx, path)
+			if err != nil {
+				t.Fatalf("ParseConfig: %v", err)
+			}
+			if err := client.Validate(ctx, cfg); err != nil {
+				t.Fatalf("NIC rejects the case, so it proves nothing about the schema: %v", err)
+			}
+
+			if err := topLevel.Validate(doc); err != nil {
+				t.Errorf("NIC accepts this config but nebari-config.json rejects it:\n%v", err)
 			}
 		})
 	}

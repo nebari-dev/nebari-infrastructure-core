@@ -283,7 +283,6 @@
       "type": "object",
       "required": [
         "key",
-        "value",
         "effect"
       ]
     },
