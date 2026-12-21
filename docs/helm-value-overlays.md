@@ -132,6 +132,167 @@ Operational notes for the container log collection:
 - The collector keeps its read offsets in `/var/lib/otelcol` on each node. That folder survives reboots and uninstall of the collector; remove it by hand if you want a clean start.
 - The collector runs as uid 0 with all capabilities dropped, so it reads log files only through their owner bits. That works for the runtime default `root:root 0640`.
 
+## Example: choose the collector's kubelet scrape route
+
+The collector scrapes each node's cAdvisor and kubelet metrics by one of two routes, chosen per provider:
+
+| Route | Providers | Target | ClusterRole rule added |
+|---|---|---|---|
+| Direct | aws, azure, hetzner | `https://<node IP>:10250` | `nodes/metrics` get |
+| API-server proxy | gcp, local, existing | `https://kubernetes.default.svc:443/api/v1/nodes/<name>/proxy/...` | `nodes/proxy` get |
+
+Both routes verify TLS against the service account CA and authenticate with the service account token. Both also add `nodes` get/list/watch, which `role: node` discovery needs. The routes differ in what the role can do: `nodes/proxy` grants the whole kubelet API, including exec into any container on the node, and RBAC cannot narrow it by URL path. `nodes/metrics` grants only the kubelet's metrics endpoints, so the direct route is the least-privilege one and NIC uses it wherever it is verified. The proxy route stays on `local` (kind self-signs the kubelet serving certificates, which do not verify against the cluster CA), and on `gcp` and `existing` until someone verifies them. The series differ in one label only: `instance` is `<node IP>:10250` on the direct route and `kubernetes.default.svc:443` on the proxy route. Job names, metric names and node labels are the same. See [contracts](architecture/contracts.md) for the promises.
+
+To switch a cluster to the other route, commit one of the overlays below. Each replaces `clusterRole.rules` whole and the whole `scrape_configs` list. Helm replaces lists rather than merging them, so the overlay's `scrape_configs` must carry every job `base.yaml` has, not only the two kubelet ones. `base.yaml` has three: `kubernetes-pods`, `kubernetes-cadvisor` and `kubernetes-kubelet`. Leave out `kubernetes-pods` and the collector silently stops scraping annotated pods (kube-state-metrics, node-exporter). Copy the job list from your own `values/opentelemetry-collector/base.yaml` if NIC has changed it since this page was written; in each kubelet job only the last two `relabel_configs` entries differ between the routes.
+
+The `$$` in `$$1` and `${env:...}` are written as in `base.yaml`: `$$` escapes the `$` for the collector's config resolver, and `${env:K8S_NODE_NAME}` and `${env:K8S_NODE_IP}` are environment variables the chart's `kubernetesAttributes` preset sets on each pod (keep that preset enabled).
+
+On Azure, the direct route needs kubelet serving certificates signed by the cluster CA, which AKS provides through its kubelet serving certificate rotation feature. Node pools created before that feature reached them may still serve kubelet certificates the cluster CA did not sign; check yours against the AKS documentation for that feature. If you are not sure an existing cluster's node pools have it, commit `40-kubelet-via-apiserver-proxy.yaml` before upgrading NIC. A cluster whose kubelet scrape fails TLS shows no `container_*` or `kubelet_*` series.
+
+Switch a direct-route provider to the proxy route, for example if your nodes' kubelet certificates do not verify against the cluster CA:
+
+```yaml
+# values/opentelemetry-collector/overlays/40-kubelet-via-apiserver-proxy.yaml
+clusterRole:
+  rules:
+    - apiGroups: [""]
+      resources: ["nodes"]
+      verbs: ["get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["nodes/proxy"]
+      verbs: ["get"]
+config:
+  receivers:
+    prometheus:
+      config:
+        scrape_configs:
+          - job_name: 'kubernetes-pods'
+            kubernetes_sd_configs:
+              - role: pod
+            relabel_configs:
+              - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+                action: keep
+                regex: true
+              - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+                action: replace
+                target_label: __metrics_path__
+                regex: (.+)
+              - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+                action: replace
+                regex: ([^:]+)(?::\d+)?;(\d+)
+                replacement: $$1:$$2
+                target_label: __address__
+          - job_name: 'kubernetes-cadvisor'
+            scheme: https
+            tls_config:
+              ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+            bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+            kubernetes_sd_configs:
+              - role: node
+            relabel_configs:
+              - source_labels: [__meta_kubernetes_node_name]
+                regex: ${env:K8S_NODE_NAME}
+                action: keep
+              - action: labelmap
+                regex: __meta_kubernetes_node_label_(.+)
+              - target_label: __address__
+                replacement: kubernetes.default.svc:443
+              - source_labels: [__meta_kubernetes_node_name]
+                regex: (.+)
+                target_label: __metrics_path__
+                replacement: /api/v1/nodes/$${1}/proxy/metrics/cadvisor
+          - job_name: 'kubernetes-kubelet'
+            scheme: https
+            tls_config:
+              ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+            bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+            kubernetes_sd_configs:
+              - role: node
+            relabel_configs:
+              - source_labels: [__meta_kubernetes_node_name]
+                regex: ${env:K8S_NODE_NAME}
+                action: keep
+              - action: labelmap
+                regex: __meta_kubernetes_node_label_(.+)
+              - target_label: __address__
+                replacement: kubernetes.default.svc:443
+              - source_labels: [__meta_kubernetes_node_name]
+                regex: (.+)
+                target_label: __metrics_path__
+                replacement: /api/v1/nodes/$${1}/proxy/metrics
+```
+
+Switch a proxy-route provider to the direct route, once you have confirmed that the kubelet serving certificates verify against the cluster CA and that pods can reach port 10250 on every node:
+
+```yaml
+# values/opentelemetry-collector/overlays/40-kubelet-direct.yaml
+clusterRole:
+  rules:
+    - apiGroups: [""]
+      resources: ["nodes"]
+      verbs: ["get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["nodes/metrics"]
+      verbs: ["get"]
+config:
+  receivers:
+    prometheus:
+      config:
+        scrape_configs:
+          - job_name: 'kubernetes-pods'
+            kubernetes_sd_configs:
+              - role: pod
+            relabel_configs:
+              - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+                action: keep
+                regex: true
+              - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+                action: replace
+                target_label: __metrics_path__
+                regex: (.+)
+              - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+                action: replace
+                regex: ([^:]+)(?::\d+)?;(\d+)
+                replacement: $$1:$$2
+                target_label: __address__
+          - job_name: 'kubernetes-cadvisor'
+            scheme: https
+            tls_config:
+              ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+            bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+            kubernetes_sd_configs:
+              - role: node
+            relabel_configs:
+              - source_labels: [__meta_kubernetes_node_name]
+                regex: ${env:K8S_NODE_NAME}
+                action: keep
+              - action: labelmap
+                regex: __meta_kubernetes_node_label_(.+)
+              - target_label: __address__
+                replacement: ${env:K8S_NODE_IP}:10250
+              - target_label: __metrics_path__
+                replacement: /metrics/cadvisor
+          - job_name: 'kubernetes-kubelet'
+            scheme: https
+            tls_config:
+              ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+            bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+            kubernetes_sd_configs:
+              - role: node
+            relabel_configs:
+              - source_labels: [__meta_kubernetes_node_name]
+                regex: ${env:K8S_NODE_NAME}
+                action: keep
+              - action: labelmap
+                regex: __meta_kubernetes_node_label_(.+)
+              - target_label: __address__
+                replacement: ${env:K8S_NODE_IP}:10250
+              - target_label: __metrics_path__
+                replacement: /metrics
+```
+
+Use only one of the two. If a route is wrong for a cluster the collector shows scrape errors on both kubelet jobs and no `container_*` or `kubelet_*` series, and nothing fails at deploy time. To check which route a live cluster runs, look at the `instance` label on `kubernetes-kubelet` series, or run the telemetry journey (`tests/user_journeys/journeys/test_telemetry.py`), which reads the route from the live collector config and checks the role and the series against it.
+
 ## Migration from hand-edited manifests
 
 If you previously edited `apps/<app>.yaml` directly to change Helm values, diff your copy against the regenerated version and move your changes into `values/<app>/overlays/<NN>-<name>.yaml` instead.
