@@ -118,6 +118,7 @@ func TestNewTemplateData_WithInfraSettings(t *testing.T) {
 		wantKeycloakBasePath   string
 		wantGatewayHostAddress string
 		wantHTTPSPort          int
+		wantKubeletDirect      bool
 	}{
 		{
 			name:             "aws defaults",
@@ -144,6 +145,16 @@ func TestNewTemplateData_WithInfraSettings(t *testing.T) {
 			wantStorageClass:       "standard",
 			wantGatewayHostAddress: "127.0.0.1",
 			wantHTTPSPort:          443,
+		},
+		{
+			name: "provider opts in to direct kubelet scrape",
+			settings: cluster.InfraSettings{
+				StorageClass:        "standard",
+				KubeletDirectScrape: true,
+			},
+			wantStorageClass:  "standard",
+			wantHTTPSPort:     443,
+			wantKubeletDirect: true,
 		},
 		{
 			name: "custom HTTPS port",
@@ -173,6 +184,9 @@ func TestNewTemplateData_WithInfraSettings(t *testing.T) {
 			}
 			if data.HTTPSPort != tt.wantHTTPSPort {
 				t.Errorf("HTTPSPort = %d, want %d", data.HTTPSPort, tt.wantHTTPSPort)
+			}
+			if data.KubeletDirectScrape != tt.wantKubeletDirect {
+				t.Errorf("KubeletDirectScrape = %v, want %v", data.KubeletDirectScrape, tt.wantKubeletDirect)
 			}
 			if data.GatewayHTTPNodePort != cluster.GatewayHTTPNodePort || data.GatewayHTTPSNodePort != cluster.GatewayHTTPSNodePort {
 				t.Errorf("gateway NodePorts = %d/%d, want %d/%d", data.GatewayHTTPNodePort, data.GatewayHTTPSNodePort, cluster.GatewayHTTPNodePort, cluster.GatewayHTTPSNodePort)

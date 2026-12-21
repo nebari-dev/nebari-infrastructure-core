@@ -71,6 +71,9 @@ func TestProvider_InfraSettings(t *testing.T) {
 			if settings.GatewayHostAddress != "" {
 				t.Errorf("GatewayHostAddress = %q, want empty", settings.GatewayHostAddress)
 			}
+			if settings.KubeletDirectScrape {
+				t.Error("KubeletDirectScrape = true, want false")
+			}
 			if settings.KeycloakBasePath != tt.wantKBP {
 				t.Errorf("KeycloakBasePath = %q, want %q", settings.KeycloakBasePath, tt.wantKBP)
 			}

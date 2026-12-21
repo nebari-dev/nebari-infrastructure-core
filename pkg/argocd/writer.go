@@ -103,6 +103,11 @@ type TemplateData struct {
 	// in-cluster DNS rule and the rendered service cannot drift.
 	GatewayServiceName string
 
+	// KubeletDirectScrape, when true, has the OpenTelemetry collector scrape
+	// each kubelet at the node IP on port 10250 instead of through the
+	// API-server proxy.
+	KubeletDirectScrape bool
+
 	// TrustBundlePEM is the raw PEM of the org CA, rendered inline into the
 	// trust-manager Bundle. Empty when no trust_bundle is configured.
 	TrustBundlePEM string
@@ -168,6 +173,7 @@ func NewTemplateData(cfg *config.NebariConfig, src repository.Source, settings c
 		StorageClass:            settings.StorageClass,
 		HTTPSPort:               httpsPort,
 		GatewayHostAddress:      settings.GatewayHostAddress,
+		KubeletDirectScrape:     settings.KubeletDirectScrape,
 		GatewayHTTPNodePort:     cluster.GatewayHTTPNodePort,
 		GatewayHTTPSNodePort:    cluster.GatewayHTTPSNodePort,
 		GatewayServiceName:      cluster.GatewayServiceName,

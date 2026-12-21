@@ -9,17 +9,18 @@ import (
 
 // renderOtelBase renders the collector's base.yaml with the shared test data
 // and parses it, so tests read the file only after template rendering. direct
-// selects the per-provider kubelet scrape branch; it is ignored until the
-// KubeletDirectScrape field exists on TemplateData and the template uses it.
+// sets TemplateData.KubeletDirectScrape, selecting the per-provider kubelet
+// scrape branch.
 func renderOtelBase(t *testing.T, direct bool) (raw string, values map[string]any) {
 	t.Helper()
-	_ = direct // wired to the KubeletDirectScrape field once it exists
 	const path = "values/opentelemetry-collector/base.yaml"
 	content, err := templates.ReadFile("templates/" + path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	processed, err := processTemplate(path, content, seamTemplateData())
+	data := seamTemplateData()
+	data.KubeletDirectScrape = direct
+	processed, err := processTemplate(path, content, data)
 	if err != nil {
 		t.Fatalf("processTemplate(%s): %v", path, err)
 	}
