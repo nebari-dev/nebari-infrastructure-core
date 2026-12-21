@@ -14,6 +14,38 @@ presets:
   # its target, so keep this enabled.
   kubernetesAttributes:
     enabled: true
+  # Reads every container's log files from the node (/var/log/pods and
+  # /var/lib/docker/containers, mounted read-only) and appends the
+  # filelog receiver to the logs pipeline at chart render time, which is
+  # why config.service.pipelines.logs.receivers below lists only otlp.
+  logsCollection:
+    enabled: true
+    # Keeps each file's read offset in the file_storage extension at
+    # hostPath /var/lib/otelcol, so a restarted pod resumes where it
+    # stopped. Without it the preset's filelog starts at the end of each
+    # file and skips lines written while the pod was down.
+    storeCheckpoints: true
+# Container log files on the nodes are root:root 0640, so the collector
+# runs as uid/gid 0 to read them; everything else is locked down. The
+# context is set in full on purpose: the chart adds runAsUser/runAsGroup 0
+# by itself only when securityContext is empty and storeCheckpoints is on
+# (templates/_pod.tpl:31-36 in chart 0.143.0), and then adds nothing else.
+securityContext:
+  runAsUser: 0
+  runAsGroup: 0
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+# Run on control-plane nodes too, so their containers' logs are collected.
+# Both taint keys are listed: older clusters still use the master one.
+tolerations:
+  - key: node-role.kubernetes.io/master
+    operator: Exists
+    effect: NoSchedule
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
 # ClusterRole additions for the prometheus receiver's node scraping.
 # The kubernetesAttributes preset already grants pods/namespaces; these
 # rules add only the node-level permissions it does NOT cover, which the
@@ -177,8 +209,10 @@ config:
       check_interval: 1s
       limit_mib: 512
   exporters:
+    # basic logs a one-line summary per batch. detailed would reprint
+    # the body of every log line the collector now reads from the node.
     debug:
-      verbosity: detailed
+      verbosity: basic
     otlp:
       endpoint: "localhost:4317"
       tls:
