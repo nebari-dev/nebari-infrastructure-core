@@ -501,6 +501,8 @@ an unauthenticated download.
 
 ## Important Conventions
 
+Contracts are documented in `docs/architecture/contracts.md`. Changing a contract updates that file in the same PR.
+
 ### Abstraction Boundaries
 
 **Critical:** Code must respect package boundaries.
@@ -509,7 +511,7 @@ an unauthenticated download.
 - **Provider implementations** do not import each other - they are independent.
 - **Config package** does not know about provider-specific types - it uses `map[string]any` with per-provider runtime unmarshaling.
 - Provider-specific types belong in their respective packages (e.g., `pkg/providers/cluster/aws/config.go`).
-- **Cluster-shaped capabilities flow through `InfraSettings`.** When the CLI or `pkg/argocd` needs to branch on a cluster-provider-specific capability (host-port gateway publishing, Keycloak context path, HTTPS port, local GitOps support, etc.), add a field to `InfraSettings` and set it in each provider's `InfraSettings()` method. Do not introduce `cfg.Cluster.ProviderName() == "..."` switches in CLI or library code - those become architectural debt that make adding a new provider require changes across the codebase. Existing examples: `GatewayHostAddress`, `StorageClass`, `KeycloakBasePath`, `HTTPSPort`, `RWXStorageClass`, `LoadBalancerAnnotations`, `SupportsLocalGitOps`.
+- **Cluster-shaped capabilities flow through `InfraSettings`.** When the CLI or `pkg/argocd` needs to branch on a cluster-provider-specific capability (host-port gateway publishing, Keycloak context path, HTTPS port, local GitOps support, etc.), add a field to `InfraSettings` and set it in each provider's `InfraSettings()` method. Do not introduce `cfg.Cluster.ProviderName() == "..."` switches in CLI or library code - those become architectural debt that make adding a new provider require changes across the codebase. Existing examples: `GatewayHostAddress`, `StorageClass`, `KeycloakBasePath`, `HTTPSPort`, `RWXStorageClass`, `LoadBalancerAnnotations`, `SupportsLocalGitOps`, `LonghornEnabled`, `KubeletDirectScrape`. See [ADR-0026](docs/adr/0026-provider-differences-reach-templates-as-infrasettings.md).
 
 **Why this matters:**
 - Adding a new provider should not require changes to CLI commands or the config package.
