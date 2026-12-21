@@ -1538,12 +1538,6 @@ func TestWriteApplication_OtelCollector_OverridesExtensionPoint(t *testing.T) {
 	}
 	appContent := buf.String()
 
-	baseRaw, err := templates.ReadFile("templates/values/opentelemetry-collector/base.yaml")
-	if err != nil {
-		t.Fatalf("read otel base.yaml template: %v", err)
-	}
-	baseContent := string(baseRaw)
-
 	// Software packs (e.g. nebari-lgtm-pack) drop a ConfigMap named
 	// `opentelemetry-collector-overrides` containing `relay.yaml`; the init
 	// container resolves it (or falls back to `{}`) into an emptyDir that the
@@ -1555,39 +1549,52 @@ func TestWriteApplication_OtelCollector_OverridesExtensionPoint(t *testing.T) {
 	// the app template.
 	tests := []struct {
 		name        string
-		in          string // which document to search
+		fromBase    bool   // search the rendered base.yaml instead of the app manifest
 		doc         string // human-readable label for the searched document
 		fragment    string
 		wantPresent bool
 	}{
 		// Application manifest fragments
-		{"managedNamespaceMetadata block", appContent, "app template", "managedNamespaceMetadata:", true},
-		{"nebari.dev/managed namespace label", appContent, "app template", "nebari.dev/managed: \"true\"", true},
-		{"inline values blob (old design)", appContent, "app template", "values: |", false},
-		{"ignoreDifferences (old design)", appContent, "app template", "ignoreDifferences:", false},
-		{"RespectIgnoreDifferences (old design)", appContent, "app template", "RespectIgnoreDifferences=true", false},
-		{"jsonPointers (old design)", appContent, "app template", "jsonPointers:", false},
+		{"managedNamespaceMetadata block", false, "app template", "managedNamespaceMetadata:", true},
+		{"nebari.dev/managed namespace label", false, "app template", "nebari.dev/managed: \"true\"", true},
+		{"inline values blob (old design)", false, "app template", "values: |", false},
+		{"ignoreDifferences (old design)", false, "app template", "ignoreDifferences:", false},
+		{"RespectIgnoreDifferences (old design)", false, "app template", "RespectIgnoreDifferences=true", false},
+		{"jsonPointers (old design)", false, "app template", "jsonPointers:", false},
 		// Helm values fragments (dedented 8 from their pre-#406 indentation)
-		{"extraVolumes section", baseContent, "base.yaml", "extraVolumes:", true},
-		{"overrides-src volume with configmap name", baseContent, "base.yaml", "name: overrides-src\n    configMap:\n      name: opentelemetry-collector-overrides\n      optional: true", true},
-		{"overrides-resolved emptyDir", baseContent, "base.yaml", "name: overrides-resolved\n    emptyDir: {}", true},
-		{"initContainers section", baseContent, "base.yaml", "initContainers:", true},
-		{"ensure-overrides init container", baseContent, "base.yaml", "name: ensure-overrides", true},
-		{"config flag for overrides", baseContent, "base.yaml", "--config=/conf/overrides/relay.yaml", true},
-		{"escaped relabel replacement", baseContent, "base.yaml", "replacement: $$1:$$2", true},
-		{"bare relabel replacement (deprecated)", baseContent, "base.yaml", "replacement: $1:$2", false},
+		{"extraVolumes section", true, "base.yaml", "extraVolumes:", true},
+		{"overrides-src volume with configmap name", true, "base.yaml", "name: overrides-src\n    configMap:\n      name: opentelemetry-collector-overrides\n      optional: true", true},
+		{"overrides-resolved emptyDir", true, "base.yaml", "name: overrides-resolved\n    emptyDir: {}", true},
+		{"initContainers section", true, "base.yaml", "initContainers:", true},
+		{"ensure-overrides init container", true, "base.yaml", "name: ensure-overrides", true},
+		{"config flag for overrides", true, "base.yaml", "--config=/conf/overrides/relay.yaml", true},
+		{"escaped relabel replacement", true, "base.yaml", "replacement: $$1:$$2", true},
+		{"bare relabel replacement (deprecated)", true, "base.yaml", "replacement: $1:$2", false},
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			found := strings.Contains(tc.in, tc.fragment)
-			if tc.wantPresent && !found {
-				t.Errorf("%s missing fragment %q", tc.doc, tc.fragment)
+	for _, direct := range []bool{false, true} {
+		baseContent, _ := renderOtelBase(t, direct)
+		for _, tc := range tests {
+			in := appContent
+			if tc.fromBase {
+				in = baseContent
 			}
-			if !tc.wantPresent && found {
-				t.Errorf("%s contains forbidden fragment %q", tc.doc, tc.fragment)
+			name := tc.name
+			if tc.fromBase {
+				name = fmt.Sprintf("%s (direct=%t)", tc.name, direct)
+			} else if direct {
+				continue // app manifest does not depend on the base values
 			}
-		})
+			t.Run(name, func(t *testing.T) {
+				found := strings.Contains(in, tc.fragment)
+				if tc.wantPresent && !found {
+					t.Errorf("%s missing fragment %q", tc.doc, tc.fragment)
+				}
+				if !tc.wantPresent && found {
+					t.Errorf("%s contains forbidden fragment %q", tc.doc, tc.fragment)
+				}
+			})
+		}
 	}
 }
 
@@ -2004,6 +2011,7 @@ func TestFoundationalResourceDefaults(t *testing.T) {
 	tests := []struct {
 		name     string
 		template string
+		otel     bool // read the collector values only after rendering, for each direct-scrape value
 		want     []string
 	}{
 		{
@@ -2032,6 +2040,7 @@ func TestFoundationalResourceDefaults(t *testing.T) {
 		{
 			name:     "opentelemetry collector",
 			template: "templates/values/opentelemetry-collector/base.yaml",
+			otel:     true,
 			want: []string{
 				// 256Mi request, not the 128Mi the kind audit measured: the
 				// agent settles at ~231Mi on EKS.
@@ -2049,13 +2058,24 @@ func TestFoundationalResourceDefaults(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			content, err := templates.ReadFile(tt.template)
-			if err != nil {
-				t.Fatalf("read %s: %v", tt.template, err)
+			var contents []string
+			if tt.otel {
+				for _, direct := range []bool{false, true} {
+					raw, _ := renderOtelBase(t, direct)
+					contents = append(contents, raw)
+				}
+			} else {
+				content, err := templates.ReadFile(tt.template)
+				if err != nil {
+					t.Fatalf("read %s: %v", tt.template, err)
+				}
+				contents = append(contents, string(content))
 			}
-			for _, w := range tt.want {
-				if !strings.Contains(string(content), w) {
-					t.Errorf("%s missing expected block:\n%s", tt.template, w)
+			for _, content := range contents {
+				for _, w := range tt.want {
+					if !strings.Contains(content, w) {
+						t.Errorf("%s missing expected block:\n%s", tt.template, w)
+					}
 				}
 			}
 		})
