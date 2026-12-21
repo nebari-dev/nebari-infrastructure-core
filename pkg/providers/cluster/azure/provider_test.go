@@ -112,16 +112,31 @@ func TestProviderDestroyFailsWithoutSubscription(t *testing.T) {
 }
 
 func TestProviderInfraSettings(t *testing.T) {
-	p := NewProvider()
-	settings := p.InfraSettings(nil)
-	if settings.StorageClass != "managed-csi" {
-		t.Errorf("StorageClass = %q, want managed-csi", settings.StorageClass)
+	tests := []struct {
+		name                    string
+		cfg                     *config.ClusterConfig
+		wantKubeletDirectScrape bool
+	}{
+		{name: "nil config", cfg: nil, wantKubeletDirectScrape: true},
+		{
+			name:                    "azure config",
+			cfg:                     &config.ClusterConfig{Providers: map[string]any{ProviderName: map[string]any{"region": "eastus"}}},
+			wantKubeletDirectScrape: true,
+		},
 	}
-	if settings.GatewayHostAddress != "" {
-		t.Errorf("GatewayHostAddress = %q, want empty", settings.GatewayHostAddress)
-	}
-	if settings.KubeletDirectScrape {
-		t.Error("KubeletDirectScrape = true, want false")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			settings := NewProvider().InfraSettings(tt.cfg)
+			if settings.StorageClass != "managed-csi" {
+				t.Errorf("StorageClass = %q, want managed-csi", settings.StorageClass)
+			}
+			if settings.GatewayHostAddress != "" {
+				t.Errorf("GatewayHostAddress = %q, want empty", settings.GatewayHostAddress)
+			}
+			if settings.KubeletDirectScrape != tt.wantKubeletDirectScrape {
+				t.Errorf("KubeletDirectScrape = %v, want %v", settings.KubeletDirectScrape, tt.wantKubeletDirectScrape)
+			}
+		})
 	}
 }
 

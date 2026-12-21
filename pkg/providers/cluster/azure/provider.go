@@ -441,6 +441,9 @@ func (p *Provider) InfraSettings(clusterConfig *config.ClusterConfig) cluster.In
 		StorageClass:    "managed-csi",
 		LonghornEnabled: false,
 		ProducesPlan:    true,
+		// The collector scrapes kubelets at the node IP with nodes/metrics
+		// only; the journey test test_telemetry.py checks the route.
+		KubeletDirectScrape: true,
 	}
 	if clusterConfig == nil {
 		return settings

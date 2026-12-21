@@ -396,6 +396,9 @@ func (p *Provider) InfraSettings(clusterConfig *config.ClusterConfig) cluster.In
 	settings := cluster.InfraSettings{
 		StorageClass:    longhorn.StorageClassName,
 		LonghornEnabled: true, // Hetzner default — see Config.LonghornEnabled
+		// The collector scrapes kubelets at the node IP with nodes/metrics
+		// only; the journey test test_telemetry.py checks the route.
+		KubeletDirectScrape: true,
 	}
 
 	// Derive LB annotations from location, and fall back to "hcloud-volumes"

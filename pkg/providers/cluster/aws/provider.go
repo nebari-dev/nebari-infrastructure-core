@@ -1030,6 +1030,9 @@ func (p *Provider) InfraSettings(clusterConfig *config.ClusterConfig) cluster.In
 		RWXStorageClass: efsSC,
 		LonghornEnabled: longhornEnabled,
 		ProducesPlan:    true,
+		// The collector scrapes kubelets at the node IP with nodes/metrics
+		// only; the journey test test_telemetry.py checks the route.
+		KubeletDirectScrape: true,
 		LoadBalancerAnnotations: map[string]string{
 			"service.beta.kubernetes.io/aws-load-balancer-type":            "external",
 			"service.beta.kubernetes.io/aws-load-balancer-nlb-target-type": "ip",
