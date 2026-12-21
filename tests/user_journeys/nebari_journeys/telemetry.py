@@ -395,11 +395,18 @@ class Collector:
         """What the collector container in `pod` has logged.
 
         Since it started, or over the last `since_seconds` when given.
+        The raw body is decoded here: the client's own decoding returns a
+        log as str(bytes), one line with escaped newlines.
         """
         window = {} if since_seconds is None else {"since_seconds": since_seconds}
-        return self.cluster.core.read_namespaced_pod_log(
-            name=pod, namespace=COLLECTOR_NAMESPACE, container=self.container, **window
+        response = self.cluster.core.read_namespaced_pod_log(
+            name=pod,
+            namespace=COLLECTOR_NAMESPACE,
+            container=self.container,
+            _preload_content=False,
+            **window,
         )
+        return response.data.decode("utf-8", errors="replace")
 
     def may(
         self,

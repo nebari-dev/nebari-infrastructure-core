@@ -490,8 +490,34 @@ def test_logs_passes_the_window(since_seconds, want_kwargs):
     collector.daemonset.spec.template.spec.containers[0].name = "otel"
     collector.logs("pod-a", since_seconds=since_seconds)
     collector.cluster.core.read_namespaced_pod_log.assert_called_once_with(
-        name="pod-a", namespace=COLLECTOR_NAMESPACE, container="otel", **want_kwargs
+        name="pod-a",
+        namespace=COLLECTOR_NAMESPACE,
+        container="otel",
+        _preload_content=False,
+        **want_kwargs,
     )
+
+
+def test_logs_returns_the_log_text_line_by_line():
+    # The client's own decoding turns a log body into str(bytes): one
+    # "b'...\\n...'" line with escaped newlines. logs() decodes the raw
+    # body itself, so lines stay lines and a bad byte cannot break it.
+    collector = _collector([], {})
+    collector.daemonset.spec.template.spec.containers[0].name = "otel"
+    collector.cluster.core.read_namespaced_pod_log.return_value.data = (
+        b"first line\nsecond \xff line\n"
+    )
+    assert collector.logs("pod-a").splitlines() == ["first line", "second \ufffd line"]
+
+
+def test_scrape_failures_ignore_other_jobs_in_a_decoded_log():
+    collector = _collector([], {})
+    collector.daemonset.spec.template.spec.containers[0].name = "otel"
+    collector.cluster.core.read_namespaced_pod_log.return_value.data = (
+        b"info\tscrape_configs: kubernetes-cadvisor kubernetes-kubelet\n"
+        b'warn\tFailed to scrape Prometheus endpoint\t{job=\\"kubernetes-pods\\"}\n'
+    )
+    assert scrape_failures(collector.logs("pod-a")) == []
 
 
 def test_scrape_log_window_is_five_minutes():
