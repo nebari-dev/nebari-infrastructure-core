@@ -142,9 +142,11 @@ config:
           # scrape route (see clusterRole above): direct to the
           # kubelet at ${K8S_NODE_IP}:10250, or through the apiserver
           # proxy. Both keep TLS verification on. Each daemonset pod
-          # scrapes only its own node via K8S_NODE_NAME, and `role:
-          # node` discovery plus labelmap keep the node labels on the
-          # series on both routes.
+          # scrapes only its own node via K8S_NODE_NAME. On both
+          # routes the series carry the node's name as `node`, which
+          # the Kubernetes / Views / Nodes dashboard filters on. The
+          # node's own labels are not copied: there can be any number
+          # of them, and Mimir rejects series with more than 30 labels.
           - job_name: 'kubernetes-cadvisor'
             scheme: https
             tls_config:
@@ -156,8 +158,8 @@ config:
               - source_labels: [__meta_kubernetes_node_name]
                 regex: ${env:K8S_NODE_NAME}
                 action: keep
-              - action: labelmap
-                regex: __meta_kubernetes_node_label_(.+)
+              - source_labels: [__meta_kubernetes_node_name]
+                target_label: node
 {{- if .KubeletDirectScrape }}
               - target_label: __address__
                 replacement: ${env:K8S_NODE_IP}:10250
@@ -186,8 +188,8 @@ config:
               - source_labels: [__meta_kubernetes_node_name]
                 regex: ${env:K8S_NODE_NAME}
                 action: keep
-              - action: labelmap
-                regex: __meta_kubernetes_node_label_(.+)
+              - source_labels: [__meta_kubernetes_node_name]
+                target_label: node
 {{- if .KubeletDirectScrape }}
               - target_label: __address__
                 replacement: ${env:K8S_NODE_IP}:10250

@@ -57,9 +57,10 @@ func TestOtelBase_RendersValidValues(t *testing.T) {
 
 // otelProxyRoute is the kubelet scrape route base.yaml rendered before the
 // route became provider-dependent: the ClusterRole rules and the two kubelet
-// scrape jobs, copied verbatim from base.yaml at 86c517f3. A provider that
-// leaves InfraSettings.KubeletDirectScrape unset must keep rendering exactly
-// these.
+// scrape jobs, copied from base.yaml at 86c517f3. The one difference is that
+// the `node` label replaced the labelmap that copied the node's own labels
+// (#853). A provider that leaves InfraSettings.KubeletDirectScrape unset must
+// keep rendering exactly these.
 const otelProxyRoute = `
 rules:
     - apiGroups: [""]
@@ -80,8 +81,8 @@ jobs:
               - source_labels: [__meta_kubernetes_node_name]
                 regex: ${env:K8S_NODE_NAME}
                 action: keep
-              - action: labelmap
-                regex: __meta_kubernetes_node_label_(.+)
+              - source_labels: [__meta_kubernetes_node_name]
+                target_label: node
               - target_label: __address__
                 replacement: kubernetes.default.svc:443
               - source_labels: [__meta_kubernetes_node_name]
@@ -99,8 +100,8 @@ jobs:
               - source_labels: [__meta_kubernetes_node_name]
                 regex: ${env:K8S_NODE_NAME}
                 action: keep
-              - action: labelmap
-                regex: __meta_kubernetes_node_label_(.+)
+              - source_labels: [__meta_kubernetes_node_name]
+                target_label: node
               - target_label: __address__
                 replacement: kubernetes.default.svc:443
               - source_labels: [__meta_kubernetes_node_name]
@@ -218,8 +219,7 @@ func proxyJob(t *testing.T, proxy map[string]any, name string) map[string]any {
 
 // checkSharedKubeletSteps asserts that job keeps what both routes share with
 // the pre-change proxy job: scheme, TLS CA, bearer token, `role: node`
-// discovery, the `keep` on the collector's own node and the node-label
-// labelmap.
+// discovery, the `keep` on the collector's own node and the `node` label.
 func checkSharedKubeletSteps(t *testing.T, name string, job, proxyJob map[string]any) {
 	t.Helper()
 	for _, key := range []string{"scheme", "tls_config", "bearer_token_file", "kubernetes_sd_configs"} {
@@ -232,7 +232,7 @@ func checkSharedKubeletSteps(t *testing.T, name string, job, proxyJob map[string
 	shared := 0
 	for _, want := range proxySteps {
 		m, _ := want.(map[string]any)
-		if a := fmt.Sprint(m["action"]); a != "keep" && a != "labelmap" {
+		if m["action"] != "keep" && m["target_label"] != "node" {
 			continue
 		}
 		shared++
@@ -241,7 +241,7 @@ func checkSharedKubeletSteps(t *testing.T, name string, job, proxyJob map[string
 		}
 	}
 	if shared != 2 {
-		t.Fatalf("otelProxyRoute job %s has %d keep/labelmap steps, want 2", name, shared)
+		t.Fatalf("otelProxyRoute job %s has %d keep/node steps, want 2", name, shared)
 	}
 }
 
@@ -348,6 +348,41 @@ func TestOtelCollectorBase_KubeletRoute(t *testing.T) {
 				}
 				if want := proxy["jobs"]; !reflect.DeepEqual(got, want) {
 					t.Errorf("kubelet scrape jobs = %v, want %v", got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestOtelCollectorBase_NodeLabel checks that the kubelet jobs put the node's
+// name on every series as `node` and copy none of the node's own labels. Those
+// come in any number, and a backend that limits labels per series (Mimir
+// allows 30 by default) rejects the series that go over.
+func TestOtelCollectorBase_NodeLabel(t *testing.T) {
+	want := map[string]any{
+		"source_labels": []any{"__meta_kubernetes_node_name"},
+		"target_label":  "node",
+	}
+	tests := []struct {
+		name   string
+		direct bool
+	}{
+		{"proxy route", false},
+		{"direct route", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, values := renderOtelBase(t, tt.direct)
+			jobs := otelJobs(t, values)
+			for _, name := range otelKubeletJobs {
+				steps, _ := dig(t, jobs[name], "relabel_configs").([]any)
+				if !slices.ContainsFunc(steps, func(s any) bool { return reflect.DeepEqual(s, want) }) {
+					t.Errorf("%s relabel_configs = %v, missing %v", name, steps, want)
+				}
+				for _, s := range steps {
+					if m, _ := s.(map[string]any); m["action"] == "labelmap" {
+						t.Errorf("%s copies labels with a labelmap: %v", name, m)
+					}
 				}
 			}
 		})
