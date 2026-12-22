@@ -234,5 +234,109 @@ func TestConfigureGitRepoAccess(t *testing.T) {
 		if got := getSecretVal(secret, "sshPrivateKey"); got != sshKey {
 			t.Error("secret should contain SSH private key")
 		}
+		if got := getSecretVal(secret, "insecure"); got != "" {
+			t.Errorf("secret insecure = %q, want unset when host key verification is on", got)
+		}
 	})
+
+	t.Run("marks the repository insecure when host key verification is skipped", func(t *testing.T) {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
+		client := fake.NewSimpleClientset(ns)
+
+		src := repository.RemoteSource{
+			URL:      "ssh://git@git.internal.example/org/repo.git",
+			PushAuth: repository.SSHKeyAuth{Key: "key", InsecureSkipHostKeyVerification: true},
+		}
+
+		if err := ConfigureGitRepoAccess(ctx, client, src, namespace); err != nil {
+			t.Fatalf("ConfigureGitRepoAccess() error = %v", err)
+		}
+		secret, err := client.CoreV1().Secrets(namespace).Get(ctx, "gitops-repo-creds", metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("failed to get secret: %v", err)
+		}
+		if got := getSecretVal(secret, "insecure"); got != "true" {
+			t.Errorf("secret insecure = %q, want %q", got, "true")
+		}
+	})
+}
+
+func TestConfigureRepoHostKeys(t *testing.T) {
+	const (
+		repoURL = "ssh://git@git.internal.example/org/repo.git"
+		hostKey = "git.internal.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKey"
+	)
+
+	tests := []struct {
+		name      string
+		src       repository.Source
+		values    map[string]any
+		wantExtra string
+	}{
+		{
+			name:      "SSH auth adds the host key to extraHosts",
+			src:       repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k", KnownHosts: []string{hostKey}}},
+			values:    map[string]any{},
+			wantExtra: hostKey + "\n",
+		},
+		{
+			name: "existing extraHosts are kept",
+			src:  repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k", KnownHosts: []string{hostKey}}},
+			values: map[string]any{"configs": map[string]any{"ssh": map[string]any{
+				"extraHosts": "other.example ssh-ed25519 AAAAother",
+			}}},
+			wantExtra: "other.example ssh-ed25519 AAAAother\n" + hostKey + "\n",
+		},
+		{
+			name: "ArgoCD read credentials decide: their keys are used",
+			src: repository.RemoteSource{
+				URL:      repoURL,
+				PushAuth: repository.SSHKeyAuth{Key: "push", KnownHosts: []string{"push.example ssh-ed25519 AAAApush"}},
+				ReadAuth: repository.SSHKeyAuth{Key: "read", KnownHosts: []string{hostKey}},
+			},
+			values:    map[string]any{},
+			wantExtra: hostKey + "\n",
+		},
+		{
+			name:   "ArgoCD read credentials decide: token read auth needs no host key",
+			src:    repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k", KnownHosts: []string{hostKey}}, ReadAuth: repository.TokenAuth{Token: "t"}},
+			values: map[string]any{},
+		},
+		{
+			name:   "token auth is a no-op",
+			src:    repository.RemoteSource{URL: "https://git.internal.example/org/repo.git", PushAuth: repository.TokenAuth{Token: "t"}},
+			values: map[string]any{},
+		},
+		{
+			name:   "insecure_skip_host_key_verification is a no-op",
+			src:    repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k", InsecureSkipHostKeyVerification: true, KnownHosts: []string{hostKey}}},
+			values: map[string]any{},
+		},
+		{
+			name:   "local repository is a no-op",
+			src:    repository.LocalSource{Dir: "/tmp/gitops"},
+			values: map[string]any{},
+		},
+		{
+			name:   "no known hosts leaves values unchanged",
+			src:    repository.RemoteSource{URL: repoURL, PushAuth: repository.SSHKeyAuth{Key: "k"}},
+			values: map[string]any{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configureRepoHostKeys(context.Background(), tt.src, tt.values)
+
+			var got string
+			if configs, ok := tt.values["configs"].(map[string]any); ok {
+				if sshValues, ok := configs["ssh"].(map[string]any); ok {
+					got, _ = sshValues["extraHosts"].(string)
+				}
+			}
+			if got != tt.wantExtra {
+				t.Errorf("extraHosts = %q, want %q", got, tt.wantExtra)
+			}
+		})
+	}
 }

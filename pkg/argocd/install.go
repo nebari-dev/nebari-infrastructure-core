@@ -167,6 +167,10 @@ func Install(ctx context.Context, cfg *config.NebariConfig, clusterProvider clus
 		return fmt.Errorf("configure repo-server CA trust: %w", err)
 	}
 
+	// Give Argo CD the GitOps repository's SSH host key (no-op unless SSH auth).
+	// Must run before InstallHelm so the key lands in argocd-ssh-known-hosts-cm.
+	configureRepoHostKeys(ctx, src, argoCDCfg.Values)
+
 	// Install Argo CD using Helm
 	if err := InstallHelm(ctx, kubeconfigBytes, argoCDCfg); err != nil {
 		span.RecordError(err)
