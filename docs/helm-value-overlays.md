@@ -115,7 +115,7 @@ The restart is required either way: the flag default is read at process start.
 
 ## Example: turn off container log collection in the OpenTelemetry Collector
 
-NIC's collector reads every container's logs on each node through the chart's `logsCollection` preset. To stop that, commit an overlay such as `values/opentelemetry-collector/overlays/30-no-container-logs.yaml`:
+NIC's collector reads every container's logs on each node it runs on through the chart's `logsCollection` preset. To stop that, commit an overlay such as `values/opentelemetry-collector/overlays/30-no-container-logs.yaml`:
 
 ```yaml
 # values/opentelemetry-collector/overlays/30-no-container-logs.yaml
