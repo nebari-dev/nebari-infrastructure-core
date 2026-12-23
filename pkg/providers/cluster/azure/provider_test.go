@@ -120,6 +120,9 @@ func TestProviderInfraSettings(t *testing.T) {
 	if settings.GatewayHostAddress != "" {
 		t.Errorf("GatewayHostAddress = %q, want empty", settings.GatewayHostAddress)
 	}
+	if settings.KubeletDirectScrape {
+		t.Error("KubeletDirectScrape = true, want false")
+	}
 }
 
 func TestProviderInfraSettingsRWXStorageClass(t *testing.T) {

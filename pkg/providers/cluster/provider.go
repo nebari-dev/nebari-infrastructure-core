@@ -107,6 +107,15 @@ type InfraSettings struct {
 	// be exposed to the LAN, and loopback needs no DNS.
 	GatewayHostAddress string
 
+	// KubeletDirectScrape selects how the OpenTelemetry collector scrapes
+	// kubelet metrics. True means the collector scrapes each kubelet directly
+	// at the node IP on port 10250, authorised by the nodes/metrics RBAC
+	// resource alone (no nodes/proxy). False (the zero value) keeps the
+	// API-server proxy route. A provider sets true only once its kubelet
+	// serving certificate verifies against the cluster CA and port 10250 is
+	// reachable from pods; until then it leaves this unset.
+	KubeletDirectScrape bool
+
 	// LoadBalancerAnnotations are added to the Gateway's provisioned LoadBalancer Service.
 	// Used by providers whose cloud controller manager requires annotations
 	// (e.g., {"load-balancer.hetzner.cloud/location": "ash"}).

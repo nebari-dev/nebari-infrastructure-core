@@ -232,6 +232,9 @@ func TestInfraSettings(t *testing.T) {
 			if settings.GatewayHostAddress != "" {
 				t.Errorf("GatewayHostAddress = %q, want empty", settings.GatewayHostAddress)
 			}
+			if settings.KubeletDirectScrape {
+				t.Error("KubeletDirectScrape = true, want false")
+			}
 			if len(settings.LoadBalancerAnnotations) != tt.wantLBAnnotationLen {
 				t.Errorf("LoadBalancerAnnotations count = %d, want %d", len(settings.LoadBalancerAnnotations), tt.wantLBAnnotationLen)
 			}

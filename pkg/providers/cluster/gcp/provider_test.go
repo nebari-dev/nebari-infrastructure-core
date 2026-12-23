@@ -27,6 +27,7 @@ func TestInfraSettings(t *testing.T) {
 		{"GatewayHostAddress is empty", settings.GatewayHostAddress, ""},
 		{"LoadBalancerAnnotations is empty", len(settings.LoadBalancerAnnotations), 0},
 		{"KeycloakBasePath is empty", settings.KeycloakBasePath, ""},
+		{"KubeletDirectScrape is false", settings.KubeletDirectScrape, false},
 	}
 
 	for _, tt := range tests {

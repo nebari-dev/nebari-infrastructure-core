@@ -87,6 +87,7 @@ func TestInfraSettings(t *testing.T) {
 		{"StorageClass", settings.StorageClass, "gp3"},
 		{"GatewayHostAddress is empty", settings.GatewayHostAddress, ""},
 		{"KeycloakBasePath is empty", settings.KeycloakBasePath, ""},
+		{"KubeletDirectScrape is false", settings.KubeletDirectScrape, false},
 		{"LB type annotation", settings.LoadBalancerAnnotations["service.beta.kubernetes.io/aws-load-balancer-type"], "external"},
 		{"LB target-type annotation", settings.LoadBalancerAnnotations["service.beta.kubernetes.io/aws-load-balancer-nlb-target-type"], "ip"},
 		{"LB scheme annotation defaults to internet-facing", settings.LoadBalancerAnnotations["service.beta.kubernetes.io/aws-load-balancer-scheme"], "internet-facing"},
