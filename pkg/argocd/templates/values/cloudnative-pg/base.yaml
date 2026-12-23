@@ -3,10 +3,11 @@
 # not by this chart.
 # Pinned to the chart's appVersion (chart 0.29.0 ships operator 1.30.0)
 # instead of inheriting it, so the operator version is set and reviewed here.
-# Bump it together with targetRevision in apps/cloudnative-pg.yaml.
+# Check the chart's appVersion when bumping either (see apps/cloudnative-pg.yaml).
 image:
   repository: ghcr.io/cloudnative-pg/cloudnative-pg
-  tag: "1.30.0"
+  pullPolicy: IfNotPresent
+  tag: "1.30.0@sha256:a2701eb97cdd2a34b1fdb2cb51987f544b706e40bec72ae7146cd8580efefebb"
 resources:
   requests:
     cpu: 100m

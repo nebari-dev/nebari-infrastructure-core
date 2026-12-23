@@ -1,19 +1,27 @@
 name: Container Image Security
 
 # Scans the images NIC's manifests and charts render (#745): builds the
-# inventory with cmd/imagepin, then for each image and platform (linux/amd64,
-# linux/arm64) generates an SBOM and scans it with Trivy
-# (scripts/image-scan.sh, which runs the same way locally: make images-scan).
-# Images that rendering can't see are listed in the job summary under
-# "Not covered by this scan".
+# inventory with cmd/imagepin, which resolves each image to a digest and to
+# each platform's own image digest (linux/amd64, linux/arm64), then for each
+# image and platform generates an SBOM from that digest and scans it with
+# Trivy (scripts/image-scan.sh, which runs the same way locally: make
+# images-scan). Images that rendering can't see are listed in the job summary
+# under "Not covered by this scan".
 #
-# Images are scanned by tag, exactly as NIC renders them; a tag can move
-# between a scan and a deployment. Digest pinning, scanning by digest and a
-# signed attestation of the report come in later phases of #745.
+# Images are scanned by digest. For an image NIC pins by digest, that is the
+# image a deployment pulls; for one set by tag, it is what the tag pointed to
+# when the inventory was built, and a tag can move between a scan and a
+# deployment.
 #
-# Report-only: findings never fail this workflow. It fails only on functional
+# Report-only: findings never fail this workflow. It fails on functional
 # failures: NIC can't be rendered, the Trivy databases can't be downloaded,
-# or an image can't be pulled or scanned.
+# or an image can't be resolved, pulled or scanned. On pull requests it also
+# fails when a pin's tag no longer resolves to its pinned digest, or can't be
+# looked up; scheduled and manual runs only list those pins in the summary,
+# so the report stays complete and, on main, signed.
+#
+# Scheduled and manual runs on main sign the report (the attest job). Every
+# other run, PRs included, shows in its summary what would have been signed.
 #
 # Results stay in this run: the job summary shows counts, and the artifact
 # holds the inventory, SBOMs, per-image findings and findings.jsonl for later
@@ -44,6 +52,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Identifies NIC's image scan report manifest (scripts/image-scan.sh writes
+  # it). An identifier, not a page: verifiers pass it to select this attestation.
+  REPORT_PREDICATE_TYPE: https://github.com/nebari-dev/nebari-infrastructure-core/attestations/image-scan-report/v1
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -66,12 +79,16 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Renders NIC and every chart it deploys (needs the chart repositories,
-      # not the image registries). A render failure fails the job here.
+      # Renders NIC and every chart it deploys (needs the chart repositories),
+      # then resolves each image in its registry, read-only. If rendering
+      # fails, no inventory is written and the scan step fails on that.
+      # Unresolved images are recorded in the inventory and fail the scan step
+      # below, so the remaining images still get scanned.
       - name: Build image inventory
         run: |
           mkdir -p dist/image-scan
-          go run ./cmd/imagepin inventory -o dist/image-scan/inventory.json
+          go run ./cmd/imagepin inventory -o dist/image-scan/inventory.json ||
+            echo "::warning::imagepin reported unresolved images; the scan step will fail on them"
 
       # The cache key is the UTC date: one copy per day at most. Keying on the
       # run ID saved a new ~1 GB entry per run and filled the repository's
@@ -131,6 +148,27 @@ jobs:
             echo "No scan summary was produced; see the step logs." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Attestation dry run
+        if: always() && hashFiles('dist/image-scan/attestation/predicate.json') != '' && !(github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'))
+        run: |
+          p=dist/image-scan/attestation/predicate.json
+          {
+            echo "### Attestation (dry run)"
+            echo ""
+            echo "Signing happens only on scheduled or manual runs on \`main\`. This run would sign:"
+            echo ""
+            echo "- **Subjects:** $(wc -l < dist/image-scan/attestation/subjects.txt) image digests (index and per-platform)"
+            echo "- **Predicate type:** \`$REPORT_PREDICATE_TYPE\`"
+            echo "- **Predicate:** \`sha256:$(sha256sum "$p" | cut -d' ' -f1)\`, covering $(jq '.images | length' "$p") image/platform reports"
+            echo "- **Complete scan:** $(jq .complete "$p")"
+            echo ""
+            if [[ "$(jq .complete "$p")" != true ]]; then
+              echo "The scan was incomplete (see \`failures.txt\` in the artifact), so the attest job would refuse to sign it."
+              echo ""
+            fi
+            echo "Both files are in the \`attestation/\` folder of the artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload scan results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -139,6 +177,57 @@ jobs:
           path: dist/image-scan/
           if-no-files-found: warn
           retention-days: 90
+
+  # Signs the report from the scan job. Kept separate so only this job, which
+  # runs no scanner or third-party image, can obtain a signing identity.
+  attest:
+    name: Attest scan report
+    needs: scan
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # keyless signing identity (Sigstore)
+      attestations: write # store the attestation with GitHub
+    steps:
+      - name: Download scan results
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: image-security-scan
+          path: dist/image-scan
+
+      # Sign only a complete report, and only files that match the hashes the
+      # report manifest records for them.
+      - name: Check the report before signing
+        run: |
+          p=dist/image-scan/attestation/predicate.json
+          jq -e '.complete == true' "$p" >/dev/null ||
+            { echo "::error::scan was incomplete; not attesting"; exit 1; }
+          jq -r '.reports | to_entries[] | "\(.value | sub("^sha256:"; ""))  dist/image-scan/\(.key)"' "$p" |
+            sha256sum --check
+          test -s dist/image-scan/attestation/subjects.txt
+
+      # One attestation per run: every scanned image digest (index and
+      # per-platform) is a subject, and the signed predicate is a manifest of
+      # the report files' hashes and finding counts. NIC verifies it by digest
+      # through GitHub's attestation API, e.g.
+      #   gh attestation verify oci://<image>@<digest> \
+      #     --repo nebari-dev/nebari-infrastructure-core --predicate-type <REPORT_PREDICATE_TYPE>
+      #
+      # Admission controllers (e.g. the Sigstore Policy Controller) need
+      # attestations stored in the image's own registry. NIC deploys vendor
+      # images from registries it can't write to, so that isn't possible today.
+      # If self-hosting images ever becomes an option, explore per-digest
+      # attestations pushed to that registry (actions/attest with
+      # push-to-registry: true); the per-image SBOMs and findings this workflow
+      # already produces would be the inputs.
+      - name: Attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/image-scan/attestation/subjects.txt
+          predicate-type: ${{ env.REPORT_PREDICATE_TYPE }}
+          predicate-path: dist/image-scan/attestation/predicate.json
 
   # Keeps the Trivy database cache to today's single copy. Runs after the scan
   # job so today's copy exists before older ones go. It is designed not to
