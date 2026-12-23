@@ -24,6 +24,7 @@ type NebariConfig struct {
     Certificate   *CertificateConfig `yaml:"certificate,omitempty"`
     TrustBundle   *TrustBundleConfig `yaml:"trust_bundle,omitempty"`  // enterprise CA bundle
     Backups       *BackupsConfig     `yaml:"backups,omitempty"`       // off-cluster Longhorn backups
+    Keycloak      *KeycloakConfig    `yaml:"keycloak,omitempty"`      // the Keycloak NIC installs
 }
 ```
 
@@ -45,6 +46,7 @@ repository:                    # required, exactly one provider
 certificate: { ... }           # optional, defaults to selfsigned
 trust_bundle: { ... }          # optional, enterprise CA bundle (path OR inline)
 backups: { ... }               # optional, off-cluster Longhorn backups
+keycloak: { ... }              # optional, settings for the Keycloak NIC installs
 ```
 
 There is **no** top-level `provider:` field, **no** top-level `version:` field, **no** top-level `name:` field (use `project_name`), and **no** top-level `kubernetes:`, `node_pools:`, `tls:`, `foundational_software:`, `images:`, or `features:` blocks. If you find documentation that claims otherwise, it is out of date.
@@ -94,14 +96,15 @@ type ACMEConfig struct {
 
 `selfsigned` is the default and is appropriate for local and internal deployments. `letsencrypt` requires `acme.email` (and a publicly-routable `domain` configured via the DNS provider). `existing` is the bring-your-own-certificate path: it takes exactly one of `existing_secret` (reference a `kubernetes.io/tls` secret already in the cluster), `files` (PEM paths on disk), or `env` (raw PEM in env vars), and cannot be combined with `acme`. For the files/env sources NIC creates the secret directly in `envoy-gateway-system`, so the material never reaches the GitOps repo. See [`docs/custom-tls-certificate.md`](../../custom-tls-certificate.md).
 
-## 7.5b Trust Bundle and Backups Blocks
+## 7.5b Trust Bundle, Backups and Keycloak Blocks
 
-Two further optional top-level blocks, defined in `pkg/config/trust_bundle.go` and `pkg/config/backups.go`:
+Three further optional top-level blocks, defined in `pkg/config/trust_bundle.go`, `pkg/config/backups.go` and `pkg/config/keycloak.go`:
 
 - `trust_bundle:` takes exactly one of `path` (a PEM file on the operator's machine) or `inline` (the PEM text). NIC propagates it to worker-node OS trust stores via the cluster provider and into the cluster via trust-manager. A `PRIVATE KEY` block is rejected: the resolved bundle ends up in OpenTofu state and is projected cluster-wide through the GitOps repo.
 - `backups.longhorn:` configures off-cluster backups against a Longhorn-native S3 or azblob target, plus the snapshot/backup RecurringJob schedules. Opt-in: an omitted block means no backups.
+- `keycloak.log_successful_events:` writes successful Keycloak events to the cluster's logs, including usernames and IP addresses. Off by default.
 
-Field-level detail for both lives in [`16-configuration-reference.md`](../appendix/16-configuration-reference.md).
+Field-level detail for all three lives in [`16-configuration-reference.md`](../appendix/16-configuration-reference.md).
 
 ## 7.6 Repository Block
 

@@ -52,6 +52,11 @@ extraEnv: |
   # outbound TLS call (IdP federation, token introspection).
   - name: KC_TRUSTSTORE_PATHS
     value: /etc/nebari/truststore
+  {{- if .KeycloakLogSuccessfulEvents }}
+  # Keycloak logs successful events at debug by default, which is not emitted.
+  - name: KC_SPI_EVENTS_LISTENER__JBOSS_LOGGING__SUCCESS_LEVEL
+    value: info
+  {{- end }}
 proxy:
   mode: xforwarded
 livenessProbe: |
