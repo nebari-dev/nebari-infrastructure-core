@@ -113,6 +113,25 @@ kubectl -n argocd rollout restart deploy/argocd-repo-server
 
 The restart is required either way: the flag default is read at process start.
 
+## Example: turn off container log collection in the OpenTelemetry Collector
+
+NIC's collector reads every container's logs on each node it runs on through the chart's `logsCollection` preset. To stop that, commit an overlay such as `values/opentelemetry-collector/overlays/30-no-container-logs.yaml`:
+
+```yaml
+# values/opentelemetry-collector/overlays/30-no-container-logs.yaml
+presets:
+  logsCollection:
+    enabled: false
+```
+
+The `filelog` receiver, its hostPath mounts and the checkpoint store go away with the preset. A software pack that depends on container logs (lgtm-pack from 0.4.0 has no other log source) then gets none. If a pack's override names `filelog` in `logs.receivers`, turning the preset off leaves that receiver undefined and the collector fails config validation at startup, so remove it from the override first. The container still runs as uid 0, because `securityContext` in `base.yaml` does not depend on the preset; to run it as a non-root user again, also set `securityContext.runAsUser` and `securityContext.runAsGroup` in the overlay (maps merge, so the other keys stay).
+
+Operational notes for the container log collection:
+
+- On a cluster without lgtm-pack the collector now reads every node's container logs. It prints only `basic` summaries (counts, not log lines) to its own stdout, because `debug.verbosity` is `basic`.
+- The collector keeps its read offsets in `/var/lib/otelcol` on each node. That folder survives reboots and uninstall of the collector; remove it by hand if you want a clean start.
+- The collector runs as uid 0 with all capabilities dropped, so it reads log files only through their owner bits. That works for the runtime default `root:root 0640`.
+
 ## Migration from hand-edited manifests
 
 If you previously edited `apps/<app>.yaml` directly to change Helm values, diff your copy against the regenerated version and move your changes into `values/<app>/overlays/<NN>-<name>.yaml` instead.

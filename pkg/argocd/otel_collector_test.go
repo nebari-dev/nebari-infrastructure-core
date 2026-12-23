@@ -375,3 +375,67 @@ func TestOtelCollectorBase_DumpProxy(t *testing.T) {
 	}
 	fmt.Println("---END")
 }
+
+// TestOtelCollectorBase_ContainerLogs checks the values that make the collector
+// read every container's log files: the logsCollection preset with
+// checkpoints, a container security context that can read the root-only log files
+// and nothing more, tolerations that put the daemonset on control-plane nodes
+// too, and a debug exporter that no longer prints every log body. None of it
+// depends on the kubelet scrape route, so both routes must render the same.
+func TestOtelCollectorBase_ContainerLogs(t *testing.T) {
+	// want maps a dotted path in the rendered values to the YAML it must
+	// deep-equal. Expected values go through the same decoder as the render,
+	// so integer and list types match.
+	want := []struct {
+		path string
+		yaml string
+	}{
+		{"presets.logsCollection.enabled", `true`},
+		{"presets.logsCollection.storeCheckpoints", `true`},
+		{"securityContext", `
+runAsUser: 0
+runAsGroup: 0
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop: [ALL]
+`},
+		{"tolerations", `
+- key: node-role.kubernetes.io/master
+  operator: Exists
+  effect: NoSchedule
+- key: node-role.kubernetes.io/control-plane
+  operator: Exists
+  effect: NoSchedule
+`},
+		{"config.exporters.debug.verbosity", `basic`},
+		// The preset appends filelog to the logs pipeline at chart render
+		// time, so the values leave the receivers at otlp alone.
+		{"config.service.pipelines.logs.receivers", `[otlp]`},
+	}
+
+	routes := []struct {
+		name   string
+		direct bool
+	}{
+		{"proxy route", false},
+		{"direct route", true},
+	}
+	for _, rt := range routes {
+		t.Run(rt.name, func(t *testing.T) {
+			_, values := renderOtelBase(t, rt.direct)
+			for _, w := range want {
+				t.Run(w.path, func(t *testing.T) {
+					var exp any
+					if err := yaml.Unmarshal([]byte(w.yaml), &exp); err != nil {
+						t.Fatalf("parse expected %s: %v", w.path, err)
+					}
+					got := dig(t, values, strings.Split(w.path, ".")...)
+					if !reflect.DeepEqual(got, exp) {
+						t.Errorf("%s = %#v, want %#v", w.path, got, exp)
+					}
+				})
+			}
+		})
+	}
+}

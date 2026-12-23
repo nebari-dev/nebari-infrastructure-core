@@ -82,6 +82,14 @@ data:
           exporters: [otlphttp/mimir]
 ```
 
+### Container logs in the base `logs` pipeline
+
+By default NIC's collector reads every container's stdout and stderr from each node it runs on and puts them in the `logs` pipeline through a receiver named `filelog`. The collector chart's `logsCollection` preset provides it: the chart appends `filelog` to the pipeline's receivers at render time, so the rendered list is `[otlp, filelog]`. Each record carries the resource attributes `k8s.namespace.name`, `k8s.pod.name` and `k8s.container.name`. When the collector starts on a node for the first time (a new node, or one whose `/var/lib/otelcol` was wiped), it reads each existing file from its end, so lines written before its first poll are not collected; after that, restarts resume from the stored offsets and files that appeared while it was down are read from the beginning. A pack's exporters on `logs` therefore receive container logs without defining a receiver. An operator can turn the preset off with the overlay in [helm-value-overlays.md](../helm-value-overlays.md); a pack that depends on container logs then gets none.
+
+The collector runs as uid 0 with all capabilities dropped, so it reads log files only through their owner permission bits. That works for the container runtime's default of `root:root 0640`, and not for a node whose log files are owned by someone else.
+
+NIC keeps no receiver in `logs` besides `otlp` and `filelog`. `nebari-dev/lgtm-pack` 0.3.2 restates `logs.receivers` as `[otlp]` while its Promtail is enabled, so that Promtail and the collector never both ship container logs. A third NIC receiver in that pipeline would be dropped by that pin as well.
+
 ### Merge Behavior
 
 The collector is started with two `--config` flags:
@@ -89,6 +97,8 @@ The collector is started with two `--config` flags:
 2. `/conf/overrides/relay.yaml` (from this extension point)
 
 The OTel Collector's confmap system merges these configurations as follows: **maps are deep-merged** (keys defined only in the base config are preserved; later sources override matching keys), but **lists/arrays are not merged — the last `--config` source wins and replaces the list wholesale**. (Appending lists is opt-in via the experimental `confmap.enableMergeAppendOption` feature gate, which NIC does not enable.) Practical consequence for pack authors: specify only the map keys you want to change, but any list you touch — e.g. a pipeline's `exporters` — must be re-stated in full. Setting a map key to `null` deletes that component from the base, so use `{}` for an empty map. See the [confmap merge docs](https://github.com/open-telemetry/opentelemetry-collector/blob/main/confmap/README.md).
+
+A pack that restates `logs.receivers` (for example `[otlp]`) drops `filelog` from the pipeline and so stops container logs for that pipeline; restate `[otlp, filelog]` to keep them. That only works while the `logsCollection` preset is on. With the preset turned off (the overlay in [helm-value-overlays.md](../helm-value-overlays.md)) the chart does not define `filelog`, so an override that names it references an undefined receiver and the collector fails config validation at startup.
 
 ### Failure Modes
 
