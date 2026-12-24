@@ -48,6 +48,12 @@ func TestDefaultConfig(t *testing.T) {
 	if !ok || !insecure {
 		t.Error("DefaultConfig().Values should have server.insecure = true")
 	}
+	// Server-side diff is what keeps apps Synced without pinning CRD
+	// defaults in the templates (#513). Dropping it brings back permanent
+	// OutOfSync on httproutes, cluster-issuers and gateway-config.
+	if ssd, ok := params["controller.diff.server.side"].(bool); !ok || !ssd {
+		t.Error("DefaultConfig().Values should have controller.diff.server.side = true")
+	}
 }
 
 func TestConfigWithOIDC(t *testing.T) {
@@ -94,6 +100,9 @@ func TestConfigWithOIDC(t *testing.T) {
 			params := configs["params"].(map[string]any)
 			if insecure, ok := params["server.insecure"].(bool); !ok || !insecure {
 				t.Error("server.insecure should be true")
+			}
+			if ssd, ok := params["controller.diff.server.side"].(bool); !ok || !ssd {
+				t.Error("controller.diff.server.side should be true")
 			}
 
 			// Check OIDC config in configs.cm

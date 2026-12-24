@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 	"text/template"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	yamlserializer "k8s.io/apimachinery/pkg/runtime/serializer/yaml"
 )
 
 func TestPluralizeKind(t *testing.T) {
@@ -219,5 +222,40 @@ func TestRootAppOfAppsTemplate_Finalizers(t *testing.T) {
 	// Check finalizer is set for cascade deletion
 	if !strings.Contains(content, "resources-finalizer.argocd.argoproj.io") {
 		t.Error("template should include ArgoCD resources finalizer")
+	}
+}
+
+// The root app syncs with client-side apply, and server-side diff misses a
+// field removed from a resource applied that way. It must therefore opt out of
+// the controller-wide controller.diff.server.side param.
+func TestRootAppOfAppsTemplate_KeepsClientSideDiff(t *testing.T) {
+	tmpl, err := template.New("test").Parse(rootAppOfAppsTemplate)
+	if err != nil {
+		t.Fatalf("failed to parse template: %v", err)
+	}
+
+	data := struct {
+		GitRepoURL string
+		GitBranch  string
+		GitPath    string
+	}{
+		GitRepoURL: "https://github.com/example/repo.git",
+		GitBranch:  "main",
+	}
+
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
+		t.Fatalf("failed to execute template: %v", err)
+	}
+
+	obj := &unstructured.Unstructured{}
+	decoder := yamlserializer.NewDecodingSerializer(unstructured.UnstructuredJSONScheme)
+	if _, _, err := decoder.Decode(buf.Bytes(), nil, obj); err != nil {
+		t.Fatalf("failed to decode rendered root app: %v", err)
+	}
+
+	const key = "argocd.argoproj.io/compare-options"
+	if got := obj.GetAnnotations()[key]; got != "ServerSideDiff=false" {
+		t.Errorf("annotation %s = %q, want %q", key, got, "ServerSideDiff=false")
 	}
 }

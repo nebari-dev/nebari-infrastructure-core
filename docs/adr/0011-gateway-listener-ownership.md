@@ -15,7 +15,7 @@ validated on a local k3d bed; the evidence is recorded here.
 
 2026-07-17
 
-Last updated: 2026-08-28
+Last updated: 2026-12-18
 
 ## Context
 
@@ -24,7 +24,8 @@ of NIC's shared `envoy-gateway-system/nebari-gateway` Gateway: it appends one
 HTTPS listener (`tls-<app>-<namespace>`) per NebariApp to `Gateway.spec.listeners`.
 NIC also owns that Gateway through GitOps. Two controllers therefore co-own one
 mutable list field (#484). Consequences: `gateway-config` is permanently
-OutOfSync; self-heal can churn and momentarily detach a route from its listener;
+OutOfSync (until Server-Side Diff hid this, see Update (2026-12) below); self-heal
+can churn and momentarily detach a route from its listener;
 the 64-listener-per-Gateway cap leaves an effective ceiling of 62 per-app
 listeners; and concurrent reconciles contend on one object.
 
@@ -59,6 +60,7 @@ resource. This ADR decides which one.
 
 Short-term mitigation (not a target architecture): scoped Argo CD
 `ignoreDifferences` on operator-created listeners with `RespectIgnoreDifferences`.
+Superseded in practice by Server-Side Diff; see Update (2026-12) below.
 
 ## Decision Outcome
 
@@ -350,3 +352,18 @@ coupling this design is intended to remove and is not the target contract.
   to v1.6): [v1.9.0](https://gateway.envoyproxy.io/news/releases/notes/v1.9.0/)
 - [cert-manager backup and restore guidance](https://cert-manager.io/docs/devops-tips/backup/)
   (restore Secrets before Certificates to avoid unnecessary reissuance)
+
+## Update (2026-12): Server-Side Diff hides the OutOfSync symptom (#513)
+
+NIC now turns on Argo CD Server-Side Diff controller-wide
+(`controller.diff.server.side`, `pkg/argocd/config.go`). Argo CD predicts the
+live Gateway with a dry-run apply as its own field manager, which keeps the
+listeners another manager owns. The listeners the operator appends therefore no
+longer show as drift, and `gateway-config` reports Synced without the
+`ignoreDifferences` mitigation above.
+
+That removes the visible symptom, not the problem this ADR addresses. The
+operator and NIC still co-own `Gateway.spec.listeners`. The 64-listener cap
+still holds, and concurrent reconciles still contend on one object. A Synced
+`gateway-config` is not evidence that #484 is resolved; the decision above still
+stands.
