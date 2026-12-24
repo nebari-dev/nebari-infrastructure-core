@@ -141,7 +141,7 @@ The collector scrapes each node's cAdvisor and kubelet metrics by one of two rou
 | Direct | aws, azure, hetzner | `https://<node IP>:10250` | `nodes/metrics` get |
 | API-server proxy | gcp, local, existing | `https://kubernetes.default.svc:443/api/v1/nodes/<name>/proxy/...` | `nodes/proxy` get |
 
-Both routes verify TLS against the service account CA and authenticate with the service account token. Both also add `nodes` get/list/watch, which `role: node` discovery needs. The routes differ in what the role can do: `nodes/proxy` grants the whole kubelet API, including exec into any container on the node, and RBAC cannot narrow it by URL path. `nodes/metrics` grants only the kubelet's metrics endpoints, so the direct route is the least-privilege one and NIC uses it wherever it is verified. The proxy route stays on `local` (kind self-signs the kubelet serving certificates, which do not verify against the cluster CA), and on `gcp` and `existing` until someone verifies them. The series differ in one label only: `instance` is `<node IP>:10250` on the direct route and `kubernetes.default.svc:443` on the proxy route. Job names, metric names and node labels are the same. See [contracts](architecture/contracts.md) for the promises.
+Both routes verify TLS against the service account CA and authenticate with the service account token. Both also add `nodes` get/list/watch, which `role: node` discovery needs. The routes differ in what the role can do: `nodes/proxy` grants the whole kubelet API, including exec into any container on the node, and RBAC cannot narrow it by URL path. `nodes/metrics` grants only the kubelet's metrics endpoints, so the direct route is the least-privilege one and NIC uses it wherever it is verified. The proxy route stays on `local` (kind self-signs the kubelet serving certificates, which do not verify against the cluster CA), and on `gcp` and `existing` until someone verifies them. The series differ in one label only: `instance` is `<node IP>:10250` on the direct route and `kubernetes.default.svc:443` on the proxy route. Job names, metric names and the `node` label are the same. See [contracts](architecture/contracts.md) for the promises.
 
 To switch a cluster to the other route, commit one of the overlays below. Each replaces `clusterRole.rules` whole and the whole `scrape_configs` list. Helm replaces lists rather than merging them, so the overlay's `scrape_configs` must carry every job `base.yaml` has, not only the two kubelet ones. `base.yaml` has three: `kubernetes-pods`, `kubernetes-cadvisor` and `kubernetes-kubelet`. Leave out `kubernetes-pods` and the collector silently stops scraping annotated pods (kube-state-metrics, node-exporter). Copy the job list from your own `values/opentelemetry-collector/base.yaml` if NIC has changed it since this page was written; in each kubelet job only the last two `relabel_configs` entries differ between the routes.
 
@@ -193,8 +193,8 @@ config:
               - source_labels: [__meta_kubernetes_node_name]
                 regex: ${env:K8S_NODE_NAME}
                 action: keep
-              - action: labelmap
-                regex: __meta_kubernetes_node_label_(.+)
+              - source_labels: [__meta_kubernetes_node_name]
+                target_label: node
               - target_label: __address__
                 replacement: kubernetes.default.svc:443
               - source_labels: [__meta_kubernetes_node_name]
@@ -212,8 +212,8 @@ config:
               - source_labels: [__meta_kubernetes_node_name]
                 regex: ${env:K8S_NODE_NAME}
                 action: keep
-              - action: labelmap
-                regex: __meta_kubernetes_node_label_(.+)
+              - source_labels: [__meta_kubernetes_node_name]
+                target_label: node
               - target_label: __address__
                 replacement: kubernetes.default.svc:443
               - source_labels: [__meta_kubernetes_node_name]
@@ -266,8 +266,8 @@ config:
               - source_labels: [__meta_kubernetes_node_name]
                 regex: ${env:K8S_NODE_NAME}
                 action: keep
-              - action: labelmap
-                regex: __meta_kubernetes_node_label_(.+)
+              - source_labels: [__meta_kubernetes_node_name]
+                target_label: node
               - target_label: __address__
                 replacement: ${env:K8S_NODE_IP}:10250
               - target_label: __metrics_path__
@@ -283,8 +283,8 @@ config:
               - source_labels: [__meta_kubernetes_node_name]
                 regex: ${env:K8S_NODE_NAME}
                 action: keep
-              - action: labelmap
-                regex: __meta_kubernetes_node_label_(.+)
+              - source_labels: [__meta_kubernetes_node_name]
+                target_label: node
               - target_label: __address__
                 replacement: ${env:K8S_NODE_IP}:10250
               - target_label: __metrics_path__
