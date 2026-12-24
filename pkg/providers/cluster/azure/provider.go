@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 
 	"github.com/hashicorp/terraform-exec/tfexec"
@@ -29,6 +30,11 @@ type Provider struct{}
 func NewProvider() *Provider {
 	return &Provider{}
 }
+
+// ConfigType reports the Go type of this provider's configuration struct
+// (the optional cluster.ConfigTyped capability used by schema generation and
+// config scaffolding).
+func (p *Provider) ConfigType() reflect.Type { return reflect.TypeFor[Config]() }
 
 // Name returns the provider name used in cluster.azure: dispatch.
 func (p *Provider) Name() string { return ProviderName }
