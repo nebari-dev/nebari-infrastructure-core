@@ -77,6 +77,8 @@ class Cluster:
     storage: client.StorageV1Api = None
     admission: client.AdmissionregistrationV1Api = None
     discovery: client.DiscoveryV1Api = None
+    apps: client.AppsV1Api = None
+    authorization: client.AuthorizationV1Api = None
 
     @classmethod
     def connect(cls) -> "Cluster":
@@ -99,6 +101,8 @@ class Cluster:
             storage=client.StorageV1Api(),
             admission=client.AdmissionregistrationV1Api(),
             discovery=client.DiscoveryV1Api(),
+            apps=client.AppsV1Api(),
+            authorization=client.AuthorizationV1Api(),
         )
 
     def api_host(self) -> str | None:

@@ -25,6 +25,7 @@ func TestProvider_InfraSettings(t *testing.T) {
 		wantSC  string
 		wantLBA map[string]string
 		wantKBP string
+		wantKDS bool
 	}{
 		{
 			name: "default settings with location use longhorn",
@@ -38,6 +39,7 @@ func TestProvider_InfraSettings(t *testing.T) {
 			wantSC:  "longhorn",
 			wantLBA: map[string]string{"load-balancer.hetzner.cloud/location": "ash"},
 			wantKBP: "",
+			wantKDS: true,
 		},
 		{
 			name: "empty provider config defaults to longhorn",
@@ -46,6 +48,7 @@ func TestProvider_InfraSettings(t *testing.T) {
 			},
 			wantSC:  "longhorn",
 			wantKBP: "",
+			wantKDS: true,
 		},
 		{
 			name: "longhorn explicitly disabled falls back to hcloud-volumes",
@@ -60,6 +63,7 @@ func TestProvider_InfraSettings(t *testing.T) {
 			wantSC:  "hcloud-volumes",
 			wantLBA: map[string]string{"load-balancer.hetzner.cloud/location": "ash"},
 			wantKBP: "",
+			wantKDS: true,
 		},
 	}
 	for _, tt := range tests {
@@ -71,8 +75,8 @@ func TestProvider_InfraSettings(t *testing.T) {
 			if settings.GatewayHostAddress != "" {
 				t.Errorf("GatewayHostAddress = %q, want empty", settings.GatewayHostAddress)
 			}
-			if settings.KubeletDirectScrape {
-				t.Error("KubeletDirectScrape = true, want false")
+			if settings.KubeletDirectScrape != tt.wantKDS {
+				t.Errorf("KubeletDirectScrape = %v, want %v", settings.KubeletDirectScrape, tt.wantKDS)
 			}
 			if settings.KeycloakBasePath != tt.wantKBP {
 				t.Errorf("KeycloakBasePath = %q, want %q", settings.KeycloakBasePath, tt.wantKBP)
