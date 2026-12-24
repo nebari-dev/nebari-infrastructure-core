@@ -12,7 +12,7 @@
 │    - dns.<provider>: ...         (optional, cloudflare)     │
 │    - repository.<provider>: ... (existing | local)          │
 │    - certificate: ...    (selfsigned|letsencrypt|existing)  │
-│    - trust_bundle: / backups: ...          (both optional)  │
+│    - trust_bundle: / backups: / keycloak:  (all optional)   │
 └─────────────────────────────────────────────────────────────┘
                            ↓
 ┌─────────────────────────────────────────────────────────────┐

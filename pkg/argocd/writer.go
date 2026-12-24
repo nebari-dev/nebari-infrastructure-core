@@ -130,6 +130,7 @@ type TemplateData struct {
 	KeycloakAdminSecretName      string // Name of the Kubernetes secret containing Keycloak admin credentials
 	KeycloakAdminSecretNamespace string // Namespace of the Kubernetes secret containing Keycloak admin credentials
 	KeycloakAdminPasswordKey     string // Key within the admin credentials secret holding the master-realm admin password
+	KeycloakLogSuccessfulEvents  bool   // Log successful Keycloak events (keycloak.log_successful_events)
 	RealmAdminSecretName         string // Name of the Kubernetes secret containing the nebari-realm admin credentials
 	RealmAdminPasswordKey        string // Key within the realm admin credentials secret holding the password
 
@@ -192,6 +193,7 @@ func NewTemplateData(cfg *config.NebariConfig, src repository.Source, settings c
 		KeycloakAdminSecretName:      KeycloakDefaultAdminSecretName,
 		KeycloakAdminSecretNamespace: KeycloakDefaultNamespace,
 		KeycloakAdminPasswordKey:     KeycloakAdminPasswordKey,
+		KeycloakLogSuccessfulEvents:  cfg.Keycloak.LogSuccessfulEventsEnabled(),
 		RealmAdminSecretName:         NebariRealmAdminSecretName,
 		RealmAdminPasswordKey:        NebariRealmAdminPasswordKey,
 	}

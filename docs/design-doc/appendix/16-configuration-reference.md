@@ -16,6 +16,7 @@ This is the authoritative reference for `nebari-config.yaml`.
 4. [Certificate](#4-certificate)
 5. [Trust Bundle](#5-trust-bundle)
 6. [Backups](#6-backups)
+- [6b. Keycloak](#6b-keycloak)
 7. [GitOps Repository](#7-gitops-repository)
 8. [Environment Variables](#8-environment-variables)
 
@@ -56,6 +57,9 @@ trust_bundle:                  # optional, enterprise CA bundle
 backups:                       # optional, off-cluster Longhorn backups
   longhorn:
     ...
+
+keycloak:                      # optional, the Keycloak NIC installs
+  log_successful_events: ...
 ```
 
 Anti-pattern: there is no top-level `provider:`, `version:`, `name:`, `kubernetes:`, `node_pools:`, `tls:`, `foundational_software:`, `images:`, or `features:` field. If older documentation shows those, it is out of date.
@@ -70,6 +74,7 @@ Anti-pattern: there is no top-level `provider:`, `version:`, `name:`, `kubernete
 | `certificate` | object | optional | `NebariConfig.Certificate` (`CertificateConfig`) |
 | `trust_bundle` | object | optional | `NebariConfig.TrustBundle` (`TrustBundleConfig`) |
 | `backups` | object | optional | `NebariConfig.Backups` (`BackupsConfig`) |
+| `keycloak` | object | optional | `NebariConfig.Keycloak` (`KeycloakConfig`) |
 
 ---
 
@@ -535,6 +540,29 @@ Validation rules that will reject a config at `nic validate`:
 - `create_bucket` requires a provider with a Terraform module (`aws`, `azure`) and cannot be combined with `endpoint`. `create_container` requires the `azure` provider and likewise rejects `endpoint`.
 
 What NIC provisions: the `longhorn-backup-credentials` Secret in `longhorn-system`, two RecurringJobs (`default-hourly-snapshot`, `default-daily-backup`), the BackupTarget and default, and the `allow-recurring-job-while-volume-detached` cluster Setting. That setting defaults to `true` here rather than Longhorn's stock `false`, because JupyterHub user PVCs detach when servers idle out and would otherwise be skipped silently at the cron tick.
+
+---
+
+## 6b. Keycloak
+
+Defined by `KeycloakConfig` in `pkg/config/keycloak.go`. Settings for the Keycloak that NIC installs.
+
+```yaml
+keycloak:
+  log_successful_events: true                  # default: false
+```
+
+Keycloak logs failed events at `warn` with or without this option. It logs successful events at `debug`, so they don't appear in the logs. `log_successful_events: true` raises them to `info` by setting `KC_SPI_EVENTS_LISTENER__JBOSS_LOGGING__SUCCESS_LEVEL` on the Keycloak pod.
+
+Before you turn it on:
+
+- The lines include usernames (e-mail addresses with Google sign-in) and IP addresses.
+- They go to the cluster's ordinary logs. Anyone who can read those logs sees them.
+- Every successful event is logged, not only sign-ins: token refreshes and admin changes too.
+
+An existing cluster picks up a change, on or off, only with `nic deploy --regen-apps`. A plain `nic deploy` leaves the GitOps repository as it is. Argo CD then restarts Keycloak with the new setting. Keycloak runs one replica, so nobody can sign in until it is back.
+
+A [value overlay](../../helm-value-overlays.md) that sets `extraEnv` replaces the whole list, this setting included, so it has to carry the variable itself.
 
 ---
 

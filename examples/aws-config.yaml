@@ -44,6 +44,14 @@ repository:
 #   #   ...
 #   #   -----END CERTIFICATE-----
 
+# Optional: write successful Keycloak events (sign-ins, token refreshes, admin
+# changes) to the cluster's logs. Off by default; failed events are logged at
+# `warn` either way. The lines include usernames (e-mail addresses with Google
+# sign-in) and IP addresses, and anyone who can read the cluster's logs sees
+# them. An existing cluster picks up a change only with `nic deploy --regen-apps`.
+# keycloak:
+#   log_successful_events: true
+
 cluster:
   aws:
     region: us-west-2
